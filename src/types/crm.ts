@@ -45,6 +45,29 @@ export type ActivityRelatedType = 'contact' | 'unit' | 'deal' | 'lease' | 'jobOr
 
 export type ActivityKind = 'call' | 'message' | 'viewing' | 'note' | 'status_change';
 
+export type AuditEntityType =
+  | 'contact'
+  | 'unit'
+  | 'deal'
+  | 'lease'
+  | 'jobOrder'
+  | 'activity'
+  | 'user'
+  | 'system';
+
+export type AuditAction =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'stage_change'
+  | 'status_change'
+  | 'note_logged'
+  | 'renewal_created'
+  | 'lease_ended'
+  | 'role_switch'
+  | 'seed'
+  | 'auth';
+
 export interface AppUser {
   uid: string;
   displayName: string;
@@ -146,6 +169,21 @@ export interface Activity {
   createdAt: string; // ISO string
 }
 
+export interface AuditLog {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorEmail?: string;
+  actorRole: UserRole;
+  action: AuditAction;
+  entityType: AuditEntityType;
+  entityId: string;
+  entityLabel: string;
+  summary: string;
+  details?: string;
+  createdAt: string; // ISO string
+}
+
 export interface CrmSnapshot {
   contacts: Contact[];
   units: Unit[];
@@ -153,6 +191,7 @@ export interface CrmSnapshot {
   leases: Lease[];
   jobOrders: JobOrder[];
   activities: Activity[];
+  auditLogs: AuditLog[];
 }
 
 export type CrmModule =
@@ -161,7 +200,8 @@ export type CrmModule =
   | 'service_pipeline'
   | 'units'
   | 'contacts'
-  | 'leases';
+  | 'leases'
+  | 'audit_trail';
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin',
@@ -170,13 +210,17 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 };
 
 export const ROLE_PERMISSIONS: Record<UserRole, CrmModule[]> = {
-  admin: ['dashboard', 'property_pipeline', 'service_pipeline', 'units', 'contacts', 'leases'],
+  admin: ['dashboard', 'property_pipeline', 'service_pipeline', 'units', 'contacts', 'leases', 'audit_trail'],
   agent: ['dashboard', 'property_pipeline', 'units', 'contacts', 'leases'],
   service_coordinator: ['dashboard', 'service_pipeline', 'units'],
 };
 
 export function canAccessModule(role: UserRole, module: CrmModule): boolean {
   return ROLE_PERMISSIONS[role].includes(module);
+}
+
+export function canViewAuditTrail(role: UserRole): boolean {
+  return role === 'admin';
 }
 
 export function canManageContacts(role: UserRole): boolean {

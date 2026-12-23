@@ -118,7 +118,7 @@
     },
     "Activity": {
       "title": "Activity",
-      "description": "Immutable audit log entry for notes, calls, viewings, and stage changes.",
+      "description": "Immutable timeline entry for notes, calls, viewings, and stage changes.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -130,6 +130,26 @@
         "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "relatedType", "relatedId", "kind", "text", "userId", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only admin audit trail capturing every user action across the CRM.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "enum": ["admin", "agent", "service_coordinator"] },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "stage_change", "status_change", "note_logged", "renewal_created", "lease_ended", "role_switch", "seed", "auth"] },
+        "entityType": { "type": "string", "enum": ["contact", "unit", "deal", "lease", "jobOrder", "activity", "user", "system"] },
+        "entityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "actorId", "actorName", "actorRole", "action", "entityType", "entityId", "entityLabel", "summary", "createdAt"]
     }
   },
   "firestore": {
@@ -159,7 +179,11 @@
     },
     "/activities/{activityId}": {
       "schema": { "$ref": "#/entities/Activity" },
-      "description": "Audit log entries recording every stage change and CRM activity."
+      "description": "Timeline entries recording CRM notes and stage changes."
+    },
+    "/auditLogs/{auditLogId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-readable, append-only audit trail of all user actions across the app."
     }
   }
 }

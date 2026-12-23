@@ -5,6 +5,7 @@ import {
   ClipboardList,
   Database,
   FileText,
+  History,
   Kanban,
   LayoutDashboard,
   LogIn,
@@ -37,6 +38,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/units', label: 'Units', module: 'units', icon: Building2 },
   { to: '/contacts', label: 'Contacts', module: 'contacts', icon: Users },
   { to: '/leases', label: 'Leases', module: 'leases', icon: FileText },
+  { to: '/audit-trail', label: 'Audit Trail', module: 'audit_trail', icon: History },
 ];
 
 const ROUTE_TITLES: Array<{ match: (path: string) => boolean; title: string }> = [
@@ -47,6 +49,7 @@ const ROUTE_TITLES: Array<{ match: (path: string) => boolean; title: string }> =
   { match: (p) => p.startsWith('/units'), title: 'Units' },
   { match: (p) => p.startsWith('/contacts'), title: 'Contacts' },
   { match: (p) => p.startsWith('/leases'), title: 'Leases' },
+  { match: (p) => p.startsWith('/audit-trail'), title: 'Audit Trail' },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

@@ -181,6 +181,23 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() <= 40;
     }
 
+    function isValidAuditLog(data, auditLogId) {
+      return data.keys().hasAll(['id', 'actorId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'entityLabel', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorId', 'actorName', 'actorEmail', 'actorRole', 'action', 'entityType', 'entityId', 'entityLabel', 'summary', 'details', 'createdAt'])
+        && data.id is string && data.id == auditLogId && isValidId(data.id)
+        && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && isOptionalString(data, 'actorEmail', 160)
+        && data.actorRole in ['admin', 'agent', 'service_coordinator']
+        && data.action in ['create', 'update', 'delete', 'stage_change', 'status_change', 'note_logged', 'renewal_created', 'lease_ended', 'role_switch', 'seed', 'auth']
+        && data.entityType in ['contact', 'unit', 'deal', 'lease', 'jobOrder', 'activity', 'user', 'system']
+        && isValidId(data.entityId)
+        && data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isOptionalString(data, 'details', 1000)
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
     function isJobTransitionAllowed(prevStage, nextStage) {
       return !(
         prevStage in ['Requested', 'Assessment', 'Quoted', 'Cancelled'] &&
@@ -296,7 +313,7 @@ service cloud.firestore {
       allow delete: if isValidId(jobOrderId) && (isAdmin() || isServiceCoordinator());
     }
 
-    // ---------- /activities (Append-only audit log) ----------
+    // ---------- /activities (Append-only timeline log) ----------
     match /activities/{activityId} {
       allow get: if isValidId(activityId) && isWorkspaceMember();
       allow list: if isWorkspaceMember();
@@ -306,6 +323,23 @@ service cloud.firestore {
         && incoming().userId == request.auth.uid;
       allow update: if false;
       allow delete: if isValidId(activityId) && isAdmin();
+    }
+
+    // ---------- /auditLogs (Append-only by verified members; Admin-only read) ----------
+    match /auditLogs/{auditLogId} {
+      allow get: if isValidId(auditLogId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(auditLogId)
+        && isValidAuditLog(incoming(), auditLogId)
+        && incoming().actorId == request.auth.uid
+        && isWorkspaceMember()
+        && (
+          (userDocExists() && incoming().actorRole == currentRole()) ||
+          (isBootstrappedAdmin() && incoming().actorRole == 'admin')
+        );
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

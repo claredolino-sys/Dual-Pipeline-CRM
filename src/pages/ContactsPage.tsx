@@ -114,7 +114,7 @@ export function ContactsPage() {
 
   const handleDelete = async () => {
     if (!confirmDelete) return;
-    await runAction(() => repo.deleteContact(confirmDelete.id), 'Contact removed');
+    await runAction(() => repo.deleteContact(confirmDelete.id, user.uid), 'Contact removed');
     setConfirmDelete(null);
   };
 

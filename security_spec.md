@@ -7,6 +7,7 @@
 - **Agent** (`isAgent()`): read/write `contacts`, `units`, `deals`, `leases`, and `activities`.
 - **Service Coordinator** (`isServiceCoordinator()`): read/update `units`, read/write `jobOrders`, and read/write `activities`. Cannot read or write `contacts`, `deals`, or `leases`.
 - Every `activity` entry must match `request.auth.uid` on `userId` at creation and is immutable afterwards (except admin deletion).
+- Every `auditLog` entry in `/auditLogs` is append-only (`update: false`, `delete: false`), must match `request.auth.uid` on `actorId` and the caller's actual database role on `actorRole`, and can only be read (`get`/`list`) by **Admin**.
 - Every `Lost` deal must contain a non-empty `lostReason` (3–500 chars).
 - Every `jobOrder` transitioning to `In Progress`, `Completed`, or `Billed` must already be in `Approved` or later (enforced in both repository and rules).
 - Every `string` field has an explicit `.size()` bound, and every `id` matches `^[a-zA-Z0-9_\\-]+$` with length ≤ 128.

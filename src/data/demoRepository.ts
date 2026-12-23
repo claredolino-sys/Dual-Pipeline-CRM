@@ -2,6 +2,10 @@ import {
   Activity,
   ActivityKind,
   ActivityRelatedType,
+  AppUser,
+  AuditAction,
+  AuditEntityType,
+  AuditLog,
   BusinessRuleError,
   Contact,
   CrmSnapshot,
@@ -12,7 +16,7 @@ import {
   Lease,
   Unit,
 } from '../types/crm';
-import { addDaysISO, createId } from '../utils/format';
+import { addDaysISO, createId, formatPHP } from '../utils/format';
 import {
   assertCanCloseLeaseDeal,
   assertCanCloseSaleDeal,
@@ -23,7 +27,7 @@ import {
   assertLostReason,
   assertValidLeaseInput,
 } from './businessRules';
-import { CloseLeaseInput, CrmRepository } from './repository';
+import { CloseLeaseInput, CrmRepository, RecordAuditInput } from './repository';
 import { buildSeedData, DEMO_TEAM } from './seed';
 
 const STORAGE_KEY = 'laya_estates_crm_demo_v1';
@@ -38,9 +42,61 @@ export class LocalDemoRepository implements CrmRepository {
 
   private state: CrmSnapshot;
   private listeners = new Set<(snapshot: CrmSnapshot) => void>();
+  private currentActor: AppUser | null = null;
 
   constructor() {
     this.state = this.readFromStorage();
+  }
+
+  setActor(actor: AppUser): void {
+    this.currentActor = actor;
+  }
+
+  private resolveActor(userId?: string, overrideActor?: AppUser): {
+    actorId: string;
+    actorName: string;
+    actorEmail?: string;
+    actorRole: AppUser['role'];
+  } {
+    if (overrideActor) {
+      return {
+        actorId: overrideActor.uid,
+        actorName: overrideActor.displayName,
+        actorEmail: overrideActor.email,
+        actorRole: overrideActor.role,
+      };
+    }
+    if (userId && this.currentActor && this.currentActor.uid === userId) {
+      return {
+        actorId: this.currentActor.uid,
+        actorName: this.currentActor.displayName,
+        actorEmail: this.currentActor.email,
+        actorRole: this.currentActor.role,
+      };
+    }
+    const member = userId ? DEMO_TEAM.find((m) => m.id === userId) : undefined;
+    if (member) {
+      return {
+        actorId: member.id,
+        actorName: member.name,
+        actorEmail: member.email,
+        actorRole: member.role,
+      };
+    }
+    if (this.currentActor) {
+      return {
+        actorId: userId ?? this.currentActor.uid,
+        actorName: this.currentActor.displayName,
+        actorEmail: this.currentActor.email,
+        actorRole: this.currentActor.role,
+      };
+    }
+    return {
+      actorId: userId ?? DEMO_TEAM[0].id,
+      actorName: DEMO_TEAM[0].name,
+      actorEmail: DEMO_TEAM[0].email,
+      actorRole: DEMO_TEAM[0].role,
+    };
   }
 
   private readFromStorage(): CrmSnapshot {
@@ -56,7 +112,18 @@ export class LocalDemoRepository implements CrmRepository {
           Array.isArray(parsed.jobOrders) &&
           Array.isArray(parsed.activities)
         ) {
-          return parsed as CrmSnapshot;
+          const auditLogs = Array.isArray(parsed.auditLogs)
+            ? parsed.auditLogs
+            : buildSeedData().auditLogs;
+          return {
+            contacts: parsed.contacts,
+            units: parsed.units,
+            deals: parsed.deals,
+            leases: parsed.leases,
+            jobOrders: parsed.jobOrders,
+            activities: parsed.activities,
+            auditLogs,
+          };
         }
       }
     } catch {
@@ -101,6 +168,48 @@ export class LocalDemoRepository implements CrmRepository {
     return entry;
   }
 
+  private pushAuditLog(params: {
+    userId?: string;
+    actor?: AppUser;
+    action: AuditAction;
+    entityType: AuditEntityType;
+    entityId: string;
+    entityLabel: string;
+    summary: string;
+    details?: string;
+  }): AuditLog {
+    const actor = this.resolveActor(params.userId, params.actor);
+    const entry: AuditLog = {
+      id: createId('aud'),
+      actorId: actor.actorId,
+      actorName: actor.actorName.slice(0, 120),
+      actorEmail: actor.actorEmail,
+      actorRole: actor.actorRole,
+      action: params.action,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      entityLabel: params.entityLabel.slice(0, 160) || params.entityId,
+      summary: params.summary.slice(0, 500),
+      details: params.details ? params.details.slice(0, 1000) : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.auditLogs = [entry, ...this.state.auditLogs];
+    return entry;
+  }
+
+  async recordAudit(entry: RecordAuditInput): Promise<void> {
+    this.pushAuditLog({
+      actor: entry.actor,
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      entityLabel: entry.entityLabel,
+      summary: entry.summary,
+      details: entry.details,
+    });
+    this.commit();
+  }
+
   async loadAll(): Promise<CrmSnapshot> {
     await new Promise((r) => setTimeout(r, 120));
     return clone(this.state);
@@ -115,6 +224,13 @@ export class LocalDemoRepository implements CrmRepository {
 
   async resetDemoData(): Promise<void> {
     this.state = buildSeedData();
+    this.pushAuditLog({
+      action: 'seed',
+      entityType: 'system',
+      entityId: 'workspace',
+      entityLabel: 'Laya Estates Demo Dataset',
+      summary: 'Reset demo dataset back to default Metro Manila seed records.',
+    });
     this.commit();
   }
 
@@ -134,18 +250,45 @@ export class LocalDemoRepository implements CrmRepository {
         }
       });
       this.pushActivity('contact', updated.id, 'note', `Updated contact details for ${updated.name}.`, userId);
+      this.pushAuditLog({
+        userId,
+        action: 'update',
+        entityType: 'contact',
+        entityId: updated.id,
+        entityLabel: updated.name,
+        summary: `Updated contact ${updated.name}.`,
+        details: `Roles: ${updated.types.join(', ')} · ${updated.email}`,
+      });
       this.commit();
       return clone(updated);
     }
     const created: Contact = { ...input, id: createId('c'), createdAt: now, updatedAt: now };
     this.state.contacts = [created, ...this.state.contacts];
     this.pushActivity('contact', created.id, 'note', `Created contact ${created.name}.`, userId);
+    this.pushAuditLog({
+      userId,
+      action: 'create',
+      entityType: 'contact',
+      entityId: created.id,
+      entityLabel: created.name,
+      summary: `Created contact ${created.name}.`,
+      details: `Roles: ${created.types.join(', ')} · ${created.email}`,
+    });
     this.commit();
     return clone(created);
   }
 
-  async deleteContact(id: string): Promise<void> {
+  async deleteContact(id: string, userId?: string): Promise<void> {
+    const existingContact = this.state.contacts.find((c) => c.id === id);
     this.state.contacts = this.state.contacts.filter((c) => c.id !== id);
+    this.pushAuditLog({
+      userId,
+      action: 'delete',
+      entityType: 'contact',
+      entityId: id,
+      entityLabel: existingContact?.name ?? id,
+      summary: `Deleted contact ${existingContact?.name ?? id}.`,
+    });
     this.commit();
   }
 
@@ -174,8 +317,26 @@ export class LocalDemoRepository implements CrmRepository {
           `Unit ${updated.code} status changed from ${prev.status} to ${updated.status}.`,
           userId
         );
+        this.pushAuditLog({
+          userId,
+          action: 'status_change',
+          entityType: 'unit',
+          entityId: updated.id,
+          entityLabel: updated.code,
+          summary: `Changed unit ${updated.code} status from ${prev.status} to ${updated.status}.`,
+          details: `${updated.building} (${updated.city}) · ${formatPHP(updated.price)}`,
+        });
       } else {
         this.pushActivity('unit', updated.id, 'note', `Updated unit ${updated.code}.`, userId);
+        this.pushAuditLog({
+          userId,
+          action: 'update',
+          entityType: 'unit',
+          entityId: updated.id,
+          entityLabel: updated.code,
+          summary: `Updated unit ${updated.code}.`,
+          details: `${updated.building} · ${updated.city} · ${formatPHP(updated.price)}`,
+        });
       }
       this.commit();
       return clone(updated);
@@ -189,12 +350,30 @@ export class LocalDemoRepository implements CrmRepository {
     };
     this.state.units = [created, ...this.state.units];
     this.pushActivity('unit', created.id, 'note', `Added unit ${created.code} (${created.building}).`, userId);
+    this.pushAuditLog({
+      userId,
+      action: 'create',
+      entityType: 'unit',
+      entityId: created.id,
+      entityLabel: created.code,
+      summary: `Created unit ${created.code} in ${created.building}.`,
+      details: `${created.city} · ${created.listingType} · ${formatPHP(created.price)} (${created.status})`,
+    });
     this.commit();
     return clone(created);
   }
 
-  async deleteUnit(id: string): Promise<void> {
+  async deleteUnit(id: string, userId?: string): Promise<void> {
+    const existingUnit = this.state.units.find((u) => u.id === id);
     this.state.units = this.state.units.filter((u) => u.id !== id);
+    this.pushAuditLog({
+      userId,
+      action: 'delete',
+      entityType: 'unit',
+      entityId: id,
+      entityLabel: existingUnit?.code ?? id,
+      summary: `Deleted unit ${existingUnit?.code ?? id}.`,
+    });
     this.commit();
   }
 
@@ -284,6 +463,16 @@ export class LocalDemoRepository implements CrmRepository {
 
       const updated: Deal = { ...prev, ...input, id: input.id, updatedAt: now };
       this.state.deals[idx] = updated;
+      const contactName = this.state.contacts.find((c) => c.id === updated.contactId)?.name ?? updated.contactId;
+      this.pushAuditLog({
+        userId,
+        action: 'update',
+        entityType: 'deal',
+        entityId: updated.id,
+        entityLabel: `${nextUnit?.code ?? updated.unitId} · ${contactName}`,
+        summary: `Updated deal details (${updated.type} in ${updated.stage}).`,
+        details: `Value: ${formatPHP(updated.value)} · Follow-up: ${updated.nextFollowUp}`,
+      });
       this.commit();
       return clone(updated);
     }
@@ -350,6 +539,18 @@ export class LocalDemoRepository implements CrmRepository {
         userId
       );
     }
+
+    const contactName =
+      this.state.contacts.find((c) => c.id === tempDeal.contactId)?.name ?? tempDeal.contactId;
+    this.pushAuditLog({
+      userId,
+      action: 'create',
+      entityType: 'deal',
+      entityId: tempDeal.id,
+      entityLabel: `${nextUnit?.code ?? tempDeal.unitId} · ${contactName}`,
+      summary: `Created ${tempDeal.type} deal in ${tempDeal.stage} for ${nextUnit?.code ?? tempDeal.unitId}.`,
+      details: `Value: ${formatPHP(tempDeal.value)} · Source: ${tempDeal.source}`,
+    });
 
     this.commit();
     return clone(tempDeal);
@@ -467,6 +668,17 @@ export class LocalDemoRepository implements CrmRepository {
         userId
       );
     }
+    const contactName =
+      this.state.contacts.find((c) => c.id === deal.contactId)?.name ?? deal.contactId;
+    this.pushAuditLog({
+      userId,
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contactName}`,
+      summary: `Moved deal from ${prevStage} to ${targetStage}.`,
+      details: `${formatPHP(deal.value)}${reasonSuffix ? ` ·${reasonSuffix}` : ''}`,
+    });
 
     this.commit();
   }
@@ -550,20 +762,38 @@ export class LocalDemoRepository implements CrmRepository {
       userId
     );
 
+    this.pushAuditLog({
+      userId,
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit!.code} · ${contact?.name ?? deal.contactId}`,
+      summary: `Closed lease deal from ${prevStage}; created Lease ${newLease.id} and leased ${unit!.code}.`,
+      details: `Rent ${formatPHP(newLease.monthlyRent)}/mo · Term ${newLease.startDate} to ${newLease.endDate}`,
+    });
+
     this.commit();
     return clone(newLease);
   }
 
-  async deleteDeal(id: string): Promise<void> {
+  async deleteDeal(id: string, userId?: string): Promise<void> {
     const deal = this.state.deals.find((d) => d.id === id);
+    const unit = deal ? this.state.units.find((u) => u.id === deal.unitId) : undefined;
     if (deal && deal.stage === 'Reserved') {
-      const unit = this.state.units.find((u) => u.id === deal.unitId);
       if (unit && unit.status === 'reserved') {
         unit.status = 'listed';
         unit.updatedAt = new Date().toISOString();
       }
     }
     this.state.deals = this.state.deals.filter((d) => d.id !== id);
+    this.pushAuditLog({
+      userId,
+      action: 'delete',
+      entityType: 'deal',
+      entityId: id,
+      entityLabel: unit?.code ? `${unit.code} · ${id}` : id,
+      summary: `Deleted deal ${id}.`,
+    });
     this.commit();
   }
 
@@ -606,6 +836,20 @@ export class LocalDemoRepository implements CrmRepository {
           );
         }
       }
+      const tenantName =
+        this.state.contacts.find((c) => c.id === updated.tenantId)?.name ?? updated.tenantId;
+      this.pushAuditLog({
+        userId,
+        action: prev.status !== updated.status ? 'status_change' : 'update',
+        entityType: 'lease',
+        entityId: updated.id,
+        entityLabel: `${unit?.code ?? updated.unitId} · ${tenantName}`,
+        summary:
+          prev.status !== updated.status
+            ? `Changed lease status from ${prev.status} to ${updated.status}.`
+            : `Updated lease terms for ${unit?.code ?? updated.unitId}.`,
+        details: `${formatPHP(updated.monthlyRent)}/mo · ${updated.startDate} to ${updated.endDate}`,
+      });
       this.commit();
       return clone(updated);
     }
@@ -624,6 +868,17 @@ export class LocalDemoRepository implements CrmRepository {
       );
     }
     this.pushActivity('lease', created.id, 'status_change', `Lease created for ${unit?.code ?? created.unitId}.`, userId);
+    const tenantName =
+      this.state.contacts.find((c) => c.id === created.tenantId)?.name ?? created.tenantId;
+    this.pushAuditLog({
+      userId,
+      action: 'create',
+      entityType: 'lease',
+      entityId: created.id,
+      entityLabel: `${unit?.code ?? created.unitId} · ${tenantName}`,
+      summary: `Created ${created.status} lease for ${unit?.code ?? created.unitId}.`,
+      details: `${formatPHP(created.monthlyRent)}/mo · ${created.startDate} to ${created.endDate}`,
+    });
     this.commit();
     return clone(created);
   }
@@ -676,6 +931,18 @@ export class LocalDemoRepository implements CrmRepository {
       );
     }
 
+    const tenantName =
+      this.state.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
+    this.pushAuditLog({
+      userId,
+      action: 'renewal_created',
+      entityType: 'lease',
+      entityId: lease.id,
+      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
+      summary: `Created renewal follow-up deal (${renewalDeal.id}) for ${unit?.code ?? lease.unitId}.`,
+      details: `Follow-up scheduled for ${renewalDeal.nextFollowUp} · ${formatPHP(renewalDeal.value)}/mo`,
+    });
+
     this.commit();
     return clone(renewalDeal);
   }
@@ -715,12 +982,34 @@ export class LocalDemoRepository implements CrmRepository {
         : `Lease ended without renewal; unit marked vacant.`,
       userId
     );
+    const tenantName =
+      this.state.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
+    this.pushAuditLog({
+      userId,
+      action: 'lease_ended',
+      entityType: 'lease',
+      entityId: lease.id,
+      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
+      summary: relist
+        ? `Ended lease without renewal and relisted ${unit?.code ?? lease.unitId}.`
+        : `Ended lease without renewal and marked ${unit?.code ?? lease.unitId} vacant.`,
+    });
 
     this.commit();
   }
 
-  async deleteLease(id: string): Promise<void> {
+  async deleteLease(id: string, userId?: string): Promise<void> {
+    const lease = this.state.leases.find((l) => l.id === id);
+    const unit = lease ? this.state.units.find((u) => u.id === lease.unitId) : undefined;
     this.state.leases = this.state.leases.filter((l) => l.id !== id);
+    this.pushAuditLog({
+      userId,
+      action: 'delete',
+      entityType: 'lease',
+      entityId: id,
+      entityLabel: unit?.code ?? id,
+      summary: `Deleted lease ${id}.`,
+    });
     this.commit();
   }
 
@@ -736,6 +1025,7 @@ export class LocalDemoRepository implements CrmRepository {
       }
       const updated: JobOrder = { ...prev, ...input, id: input.id, updatedAt: now };
       this.state.jobOrders[idx] = updated;
+      const unit = this.state.units.find((u) => u.id === updated.unitId);
       if (prev.stage !== updated.stage) {
         this.pushActivity(
           'jobOrder',
@@ -751,8 +1041,26 @@ export class LocalDemoRepository implements CrmRepository {
           `Job order "${updated.title}" moved from ${prev.stage} to ${updated.stage}.`,
           userId
         );
+        this.pushAuditLog({
+          userId,
+          action: 'stage_change',
+          entityType: 'jobOrder',
+          entityId: updated.id,
+          entityLabel: updated.title,
+          summary: `Moved job order stage from ${prev.stage} to ${updated.stage}.`,
+          details: `Unit ${unit?.code ?? updated.unitId} · Assignee: ${updated.assignee}`,
+        });
       } else {
         this.pushActivity('jobOrder', updated.id, 'note', `Updated job order "${updated.title}".`, userId);
+        this.pushAuditLog({
+          userId,
+          action: 'update',
+          entityType: 'jobOrder',
+          entityId: updated.id,
+          entityLabel: updated.title,
+          summary: `Updated job order "${updated.title}".`,
+          details: `Unit ${unit?.code ?? updated.unitId} · Stage: ${updated.stage}`,
+        });
       }
       this.commit();
       return clone(updated);
@@ -767,6 +1075,7 @@ export class LocalDemoRepository implements CrmRepository {
 
     const created: JobOrder = { ...input, id: createId('j'), createdAt: now, updatedAt: now };
     this.state.jobOrders = [created, ...this.state.jobOrders];
+    const unit = this.state.units.find((u) => u.id === created.unitId);
     this.pushActivity(
       'jobOrder',
       created.id,
@@ -781,6 +1090,15 @@ export class LocalDemoRepository implements CrmRepository {
       `New ${created.category} job order opened: "${created.title}".`,
       userId
     );
+    this.pushAuditLog({
+      userId,
+      action: 'create',
+      entityType: 'jobOrder',
+      entityId: created.id,
+      entityLabel: created.title,
+      summary: `Created ${created.category} job order "${created.title}" in ${created.stage}.`,
+      details: `Unit ${unit?.code ?? created.unitId} · Estimate ${formatPHP(created.estimate)}`,
+    });
     this.commit();
     return clone(created);
   }
@@ -797,6 +1115,7 @@ export class LocalDemoRepository implements CrmRepository {
     const now = new Date().toISOString();
     order.stage = targetStage;
     order.updatedAt = now;
+    const unit = this.state.units.find((u) => u.id === order.unitId);
 
     // Rule 7: log stage change
     this.pushActivity(
@@ -813,12 +1132,30 @@ export class LocalDemoRepository implements CrmRepository {
       `Job order "${order.title}" moved from ${prevStage} to ${targetStage}.`,
       userId
     );
+    this.pushAuditLog({
+      userId,
+      action: 'stage_change',
+      entityType: 'jobOrder',
+      entityId: order.id,
+      entityLabel: order.title,
+      summary: `Moved job order stage from ${prevStage} to ${targetStage}.`,
+      details: `Unit ${unit?.code ?? order.unitId} · Assignee: ${order.assignee}`,
+    });
 
     this.commit();
   }
 
-  async deleteJobOrder(id: string): Promise<void> {
+  async deleteJobOrder(id: string, userId?: string): Promise<void> {
+    const existingOrder = this.state.jobOrders.find((j) => j.id === id);
     this.state.jobOrders = this.state.jobOrders.filter((j) => j.id !== id);
+    this.pushAuditLog({
+      userId,
+      action: 'delete',
+      entityType: 'jobOrder',
+      entityId: id,
+      entityLabel: existingOrder?.title ?? id,
+      summary: `Deleted job order "${existingOrder?.title ?? id}".`,
+    });
     this.commit();
   }
 
@@ -832,6 +1169,23 @@ export class LocalDemoRepository implements CrmRepository {
     userId: string
   ): Promise<Activity> {
     const created = this.pushActivity(entry.relatedType, entry.relatedId, entry.kind, entry.text.trim(), userId);
+    const label =
+      entry.relatedType === 'unit'
+        ? this.state.units.find((u) => u.id === entry.relatedId)?.code ?? entry.relatedId
+        : entry.relatedType === 'contact'
+        ? this.state.contacts.find((c) => c.id === entry.relatedId)?.name ?? entry.relatedId
+        : entry.relatedType === 'jobOrder'
+        ? this.state.jobOrders.find((j) => j.id === entry.relatedId)?.title ?? entry.relatedId
+        : `${entry.relatedType} ${entry.relatedId}`;
+    this.pushAuditLog({
+      userId,
+      action: 'note_logged',
+      entityType: entry.relatedType,
+      entityId: entry.relatedId,
+      entityLabel: label,
+      summary: `Logged ${entry.kind.replace('_', ' ')} on ${entry.relatedType} (${label}).`,
+      details: entry.text.trim(),
+    });
     this.commit();
     return clone(created);
   }

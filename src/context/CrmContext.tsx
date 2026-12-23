@@ -145,17 +145,45 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
   const user: AppUser = firebaseUser ?? ROLE_TO_DEMO_USER[demoRole];
   const role: UserRole = user.role;
 
+  useEffect(() => {
+    repo.setActor?.(user);
+  }, [repo, user]);
+
   const setDemoRole = useCallback(
     (nextRole: UserRole) => {
+      if (nextRole === demoRole) return;
+      const previousUser = ROLE_TO_DEMO_USER[demoRole];
+      const nextUser = ROLE_TO_DEMO_USER[nextRole];
       setDemoRoleState(nextRole);
       try {
         window.localStorage.setItem(DEMO_ROLE_KEY, nextRole);
       } catch {
         // ignore
       }
+      void demoRepoInstance.recordAudit?.({
+        actor: previousUser,
+        action: 'role_switch',
+        entityType: 'user',
+        entityId: nextUser.uid,
+        entityLabel: `${nextUser.displayName} (${nextRole === 'service_coordinator' ? 'Service Coordinator' : nextRole === 'agent' ? 'Agent' : 'Admin'})`,
+        summary: `Switched demo role from ${
+          demoRole === 'service_coordinator'
+            ? 'Service Coordinator'
+            : demoRole === 'agent'
+            ? 'Agent'
+            : 'Admin'
+        } to ${
+          nextRole === 'service_coordinator'
+            ? 'Service Coordinator'
+            : nextRole === 'agent'
+            ? 'Agent'
+            : 'Admin'
+        }.`,
+        details: `Active demo profile: ${nextUser.displayName}`,
+      });
       notify({
         kind: 'info',
-        title: `Switched view to ${ROLE_TO_DEMO_USER[nextRole].displayName}`,
+        title: `Switched view to ${nextUser.displayName}`,
         description: `Role permissions updated to ${
           nextRole === 'service_coordinator'
             ? 'Service Coordinator'
@@ -165,12 +193,33 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
         }.`,
       });
     },
-    [notify]
+    [demoRole, notify]
   );
 
   const signInWithGoogle = useCallback(async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      try {
+        const profile = await ensureUserProfile({
+          uid: cred.user.uid,
+          displayName: cred.user.displayName,
+          email: cred.user.email,
+          photoURL: cred.user.photoURL,
+          emailVerified: cred.user.emailVerified,
+        });
+        const auditRepo = new FirestoreRepository(profile);
+        await auditRepo.recordAudit({
+          actor: profile,
+          action: 'auth',
+          entityType: 'user',
+          entityId: profile.uid,
+          entityLabel: profile.displayName,
+          summary: `${profile.displayName} signed in with Google.`,
+          details: profile.email,
+        });
+      } catch {
+        // Do not fail sign-in if audit logging encounters a transient error
+      }
       notify({
         kind: 'success',
         title: 'Signed in with Google',
@@ -186,8 +235,18 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
   }, [notify]);
 
   const signOutToDemo = useCallback(async () => {
+    const previousUser = user;
     try {
       await signOut(auth);
+      void demoRepoInstance.recordAudit?.({
+        actor: previousUser,
+        action: 'auth',
+        entityType: 'user',
+        entityId: previousUser.uid,
+        entityLabel: previousUser.displayName,
+        summary: `${previousUser.displayName} signed out to Demo Mode.`,
+        details: previousUser.email,
+      });
       notify({
         kind: 'info',
         title: 'Signed out',
@@ -200,7 +259,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
         description: err instanceof Error ? err.message : 'Please try again.',
       });
     }
-  }, [notify]);
+  }, [notify, user]);
 
   const reload = useCallback(async () => {
     setLoading(true);

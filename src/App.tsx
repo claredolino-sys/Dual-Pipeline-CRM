@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { CrmProvider, useCrm } from './context/CrmContext';
+import { AuditTrailPage } from './pages/AuditTrailPage';
 import { ContactsPage } from './pages/ContactsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LeasesPage } from './pages/LeasesPage';
@@ -86,6 +87,14 @@ export default function App() {
                 element={
                   <RoleGate module="leases">
                     <LeasesPage />
+                  </RoleGate>
+                }
+              />
+              <Route
+                path="/audit-trail"
+                element={
+                  <RoleGate module="audit_trail">
+                    <AuditTrailPage />
                   </RoleGate>
                 }
               />

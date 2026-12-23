@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -22,6 +23,9 @@ import {
   ActivityKind,
   ActivityRelatedType,
   AppUser,
+  AuditAction,
+  AuditEntityType,
+  AuditLog,
   BusinessRuleError,
   Contact,
   CrmSnapshot,
@@ -34,7 +38,7 @@ import {
   Unit,
   UserRole,
 } from '../types/crm';
-import { addDaysISO, createId } from '../utils/format';
+import { addDaysISO, createId, formatPHP } from '../utils/format';
 import {
   assertCanCloseLeaseDeal,
   assertCanCloseSaleDeal,
@@ -45,7 +49,7 @@ import {
   assertLostReason,
   assertValidLeaseInput,
 } from './businessRules';
-import { CloseLeaseInput, CrmRepository } from './repository';
+import { CloseLeaseInput, CrmRepository, RecordAuditInput } from './repository';
 import { buildSeedData, DEMO_TEAM } from './seed';
 
 const COLLECTION_LIMIT = 200;
@@ -116,6 +120,7 @@ export class FirestoreRepository implements CrmRepository {
   readonly mode = 'firebase' as const;
   private _teamMembers: TeamMember[];
   private role: UserRole;
+  private actor: AppUser;
   private cache: CrmSnapshot = {
     contacts: [],
     units: [],
@@ -123,10 +128,12 @@ export class FirestoreRepository implements CrmRepository {
     leases: [],
     jobOrders: [],
     activities: [],
+    auditLogs: [],
   };
   private listeners = new Set<(snapshot: CrmSnapshot) => void>();
 
   constructor(currentUser: AppUser) {
+    this.actor = currentUser;
     this.role = currentUser.role;
     this._teamMembers = [
       {
@@ -137,6 +144,11 @@ export class FirestoreRepository implements CrmRepository {
       },
       ...DEMO_TEAM.filter((m) => m.id !== currentUser.uid),
     ];
+  }
+
+  setActor(actor: AppUser): void {
+    this.actor = actor;
+    this.role = actor.role;
   }
 
   get teamMembers(): TeamMember[] {
@@ -151,13 +163,17 @@ export class FirestoreRepository implements CrmRepository {
       leases: [...this.cache.leases],
       jobOrders: [...this.cache.jobOrders],
       activities: [...this.cache.activities],
+      auditLogs: [...this.cache.auditLogs],
     };
     this.listeners.forEach((fn) => fn(snap));
   }
 
-  private async fetchCollection<T>(name: string): Promise<T[]> {
+  private async fetchCollection<T>(name: string, orderByDescField?: string): Promise<T[]> {
     try {
-      const q = query(collection(db, name), limit(COLLECTION_LIMIT));
+      const col = collection(db, name);
+      const q = orderByDescField
+        ? query(col, orderBy(orderByDescField, 'desc'), limit(COLLECTION_LIMIT))
+        : query(col, limit(COLLECTION_LIMIT));
       const snap = await getDocs(q);
       return snap.docs.map((d) => ({ ...(d.data() as T) }));
     } catch (error) {
@@ -167,16 +183,18 @@ export class FirestoreRepository implements CrmRepository {
 
   async loadAll(): Promise<CrmSnapshot> {
     const canSeeProperty = this.role === 'admin' || this.role === 'agent';
-    const [units, jobOrders, activities, contacts, deals, leases] = await Promise.all([
+    const isAdminUser = this.role === 'admin';
+    const [units, jobOrders, activities, contacts, deals, leases, auditLogs] = await Promise.all([
       this.fetchCollection<Unit>('units'),
       this.fetchCollection<JobOrder>('jobOrders'),
       this.fetchCollection<Activity>('activities'),
       canSeeProperty ? this.fetchCollection<Contact>('contacts') : Promise.resolve([]),
       canSeeProperty ? this.fetchCollection<Deal>('deals') : Promise.resolve([]),
       canSeeProperty ? this.fetchCollection<Lease>('leases') : Promise.resolve([]),
+      isAdminUser ? this.fetchCollection<AuditLog>('auditLogs', 'createdAt') : Promise.resolve([]),
     ]);
 
-    this.cache = { contacts, units, deals, leases, jobOrders, activities };
+    this.cache = { contacts, units, deals, leases, jobOrders, activities, auditLogs };
     this.emit();
     return this.cache;
   }
@@ -209,12 +227,68 @@ export class FirestoreRepository implements CrmRepository {
     seed.activities.forEach((a) => {
       batch.set(doc(db, 'activities', a.id), stripUndefined({ ...a, userId }));
     });
+    seed.auditLogs.forEach((aud) => {
+      batch.set(
+        doc(db, 'auditLogs', aud.id),
+        stripUndefined({
+          ...aud,
+          actorId: userId,
+          actorName: this.actor.displayName.slice(0, 120),
+          actorEmail: this.actor.email,
+          actorRole: this.actor.role,
+        })
+      );
+    });
     try {
       await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'batch-seed');
     }
+    await this.writeAuditLog({
+      action: 'seed',
+      entityType: 'system',
+      entityId: 'workspace',
+      entityLabel: 'Laya Estates Metro Manila',
+      summary: 'Seeded sample Metro Manila dataset into Cloud Firestore.',
+    });
     await this.loadAll();
+  }
+
+  private async writeAuditLog(params: {
+    action: AuditAction;
+    entityType: AuditEntityType;
+    entityId: string;
+    entityLabel: string;
+    summary: string;
+    details?: string;
+    actor?: AppUser;
+  }): Promise<void> {
+    const actor = params.actor ?? this.actor;
+    const entry: AuditLog = {
+      id: createId('aud'),
+      actorId: actor.uid,
+      actorName: (actor.displayName || actor.email || 'Member').slice(0, 120),
+      actorEmail: actor.email ? actor.email.slice(0, 160) : undefined,
+      actorRole: actor.role,
+      action: params.action,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      entityLabel: (params.entityLabel || params.entityId).slice(0, 160),
+      summary: params.summary.slice(0, 500),
+      details: params.details ? params.details.slice(0, 1000) : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(db, 'auditLogs', entry.id), stripUndefined({ ...entry }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `auditLogs/${entry.id}`);
+    }
+    this.cache.auditLogs = [entry, ...this.cache.auditLogs];
+  }
+
+  async recordAudit(entry: RecordAuditInput): Promise<void> {
+    await this.writeAuditLog(entry);
+    this.emit();
   }
 
   private async logActivity(
@@ -258,6 +332,22 @@ export class FirestoreRepository implements CrmRepository {
       entry.text.trim(),
       userId
     );
+    const label =
+      entry.relatedType === 'unit'
+        ? this.cache.units.find((u) => u.id === entry.relatedId)?.code ?? entry.relatedId
+        : entry.relatedType === 'contact'
+        ? this.cache.contacts.find((c) => c.id === entry.relatedId)?.name ?? entry.relatedId
+        : entry.relatedType === 'jobOrder'
+        ? this.cache.jobOrders.find((j) => j.id === entry.relatedId)?.title ?? entry.relatedId
+        : `${entry.relatedType} ${entry.relatedId}`;
+    await this.writeAuditLog({
+      action: 'note_logged',
+      entityType: entry.relatedType,
+      entityId: entry.relatedId,
+      entityLabel: label,
+      summary: `Logged ${entry.kind.replace('_', ' ')} on ${entry.relatedType} (${label}).`,
+      details: entry.text.trim(),
+    });
     this.emit();
     return created;
   }
@@ -294,6 +384,14 @@ export class FirestoreRepository implements CrmRepository {
           u.updatedAt = now;
         });
         await this.logActivity('contact', id, 'note', `Updated contact details for ${updated.name}.`, userId);
+        await this.writeAuditLog({
+          action: 'update',
+          entityType: 'contact',
+          entityId: id,
+          entityLabel: updated.name,
+          summary: `Updated contact ${updated.name}.`,
+          details: `Roles: ${updated.types.join(', ')} · ${updated.email}`,
+        });
         this.emit();
         return updated;
       }
@@ -301,6 +399,14 @@ export class FirestoreRepository implements CrmRepository {
       await setDoc(doc(db, 'contacts', id), stripUndefined({ ...created }));
       this.cache.contacts = [created, ...this.cache.contacts];
       await this.logActivity('contact', id, 'note', `Created contact ${created.name}.`, userId);
+      await this.writeAuditLog({
+        action: 'create',
+        entityType: 'contact',
+        entityId: id,
+        entityLabel: created.name,
+        summary: `Created contact ${created.name}.`,
+        details: `Roles: ${created.types.join(', ')} · ${created.email}`,
+      });
       this.emit();
       return created;
     } catch (error) {
@@ -309,12 +415,20 @@ export class FirestoreRepository implements CrmRepository {
   }
 
   async deleteContact(id: string): Promise<void> {
+    const existingContact = this.cache.contacts.find((c) => c.id === id);
     try {
       await deleteDoc(doc(db, 'contacts', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `contacts/${id}`);
     }
     this.cache.contacts = this.cache.contacts.filter((c) => c.id !== id);
+    await this.writeAuditLog({
+      action: 'delete',
+      entityType: 'contact',
+      entityId: id,
+      entityLabel: existingContact?.name ?? id,
+      summary: `Deleted contact ${existingContact?.name ?? id}.`,
+    });
     this.emit();
   }
 
@@ -365,6 +479,23 @@ export class FirestoreRepository implements CrmRepository {
             `Unit ${updated.code} status changed from ${prev.status} to ${updated.status}.`,
             userId
           );
+          await this.writeAuditLog({
+            action: 'status_change',
+            entityType: 'unit',
+            entityId: id,
+            entityLabel: updated.code,
+            summary: `Changed unit ${updated.code} status from ${prev.status} to ${updated.status}.`,
+            details: `${updated.building} (${updated.city}) · ${formatPHP(updated.price)}`,
+          });
+        } else {
+          await this.writeAuditLog({
+            action: 'update',
+            entityType: 'unit',
+            entityId: id,
+            entityLabel: updated.code,
+            summary: `Updated unit ${updated.code}.`,
+            details: `${updated.building} · ${updated.city} · ${formatPHP(updated.price)}`,
+          });
         }
         this.emit();
         return updated;
@@ -379,6 +510,14 @@ export class FirestoreRepository implements CrmRepository {
       await setDoc(doc(db, 'units', id), stripUndefined({ ...created }));
       this.cache.units = [created, ...this.cache.units];
       await this.logActivity('unit', id, 'note', `Added unit ${created.code} (${created.building}).`, userId);
+      await this.writeAuditLog({
+        action: 'create',
+        entityType: 'unit',
+        entityId: id,
+        entityLabel: created.code,
+        summary: `Created unit ${created.code} in ${created.building}.`,
+        details: `${created.city} · ${created.listingType} · ${formatPHP(created.price)} (${created.status})`,
+      });
       this.emit();
       return created;
     } catch (error) {
@@ -387,12 +526,20 @@ export class FirestoreRepository implements CrmRepository {
   }
 
   async deleteUnit(id: string): Promise<void> {
+    const existingUnit = this.cache.units.find((u) => u.id === id);
     try {
       await deleteDoc(doc(db, 'units', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `units/${id}`);
     }
     this.cache.units = this.cache.units.filter((u) => u.id !== id);
+    await this.writeAuditLog({
+      action: 'delete',
+      entityType: 'unit',
+      entityId: id,
+      entityLabel: existingUnit?.code ?? id,
+      summary: `Deleted unit ${existingUnit?.code ?? id}.`,
+    });
     this.emit();
   }
 
@@ -514,6 +661,16 @@ export class FirestoreRepository implements CrmRepository {
       }
       const updated = { ...prev, ...input, id, updatedAt: now };
       this.cache.deals = this.cache.deals.map((d) => (d.id === id ? updated : d));
+      const contactName =
+        this.cache.contacts.find((c) => c.id === updated.contactId)?.name ?? updated.contactId;
+      await this.writeAuditLog({
+        action: 'update',
+        entityType: 'deal',
+        entityId: id,
+        entityLabel: `${nextUnit?.code ?? updated.unitId} · ${contactName}`,
+        summary: `Updated deal details (${updated.type} in ${updated.stage}).`,
+        details: `Value: ${formatPHP(updated.value)} · Follow-up: ${updated.nextFollowUp}`,
+      });
       this.emit();
       return updated;
     }
@@ -566,6 +723,16 @@ export class FirestoreRepository implements CrmRepository {
       `Created ${tempDeal.type} deal in ${tempDeal.stage} for ${nextUnit?.code ?? tempDeal.unitId}.`,
       userId
     );
+    const contactName =
+      this.cache.contacts.find((c) => c.id === tempDeal.contactId)?.name ?? tempDeal.contactId;
+    await this.writeAuditLog({
+      action: 'create',
+      entityType: 'deal',
+      entityId: id,
+      entityLabel: `${nextUnit?.code ?? tempDeal.unitId} · ${contactName}`,
+      summary: `Created ${tempDeal.type} deal in ${tempDeal.stage} for ${nextUnit?.code ?? tempDeal.unitId}.`,
+      details: `Value: ${formatPHP(tempDeal.value)} · Source: ${tempDeal.source}`,
+    });
     this.emit();
     return tempDeal;
   }
@@ -654,6 +821,16 @@ export class FirestoreRepository implements CrmRepository {
       `Stage changed from ${prevStage} to ${targetStage}.${reasonSuffix}`,
       userId
     );
+    const contactName =
+      this.cache.contacts.find((c) => c.id === deal.contactId)?.name ?? deal.contactId;
+    await this.writeAuditLog({
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contactName}`,
+      summary: `Moved deal from ${prevStage} to ${targetStage}.`,
+      details: `${formatPHP(deal.value)}${reasonSuffix ? ` ·${reasonSuffix}` : ''}`,
+    });
     this.emit();
   }
 
@@ -723,18 +900,28 @@ export class FirestoreRepository implements CrmRepository {
       `Unit ${unit!.code} set to leased (Lease ${newLease.id}).`,
       userId
     );
+    const contactName =
+      this.cache.contacts.find((c) => c.id === deal.contactId)?.name ?? deal.contactId;
+    await this.writeAuditLog({
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit!.code} · ${contactName}`,
+      summary: `Closed lease deal from ${prevStage}; created Lease ${newLease.id} and leased ${unit!.code}.`,
+      details: `Rent ${formatPHP(newLease.monthlyRent)}/mo · Term ${newLease.startDate} to ${newLease.endDate}`,
+    });
     this.emit();
     return newLease;
   }
 
   async deleteDeal(id: string): Promise<void> {
     const deal = this.cache.deals.find((d) => d.id === id);
+    const unit = deal ? this.cache.units.find((u) => u.id === deal.unitId) : undefined;
     const now = new Date().toISOString();
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'deals', id));
       if (deal && deal.stage === 'Reserved') {
-        const unit = this.cache.units.find((u) => u.id === deal.unitId);
         if (unit && unit.status === 'reserved') {
           batch.update(doc(db, 'units', unit.id), { status: 'listed', updatedAt: now });
           unit.status = 'listed';
@@ -745,6 +932,13 @@ export class FirestoreRepository implements CrmRepository {
       handleFirestoreError(error, OperationType.DELETE, `deals/${id}`);
     }
     this.cache.deals = this.cache.deals.filter((d) => d.id !== id);
+    await this.writeAuditLog({
+      action: 'delete',
+      entityType: 'deal',
+      entityId: id,
+      entityLabel: unit?.code ? `${unit.code} · ${id}` : id,
+      summary: `Deleted deal ${id}.`,
+    });
     this.emit();
   }
 
@@ -808,6 +1002,19 @@ export class FirestoreRepository implements CrmRepository {
             userId
           );
         }
+        const tenantName =
+          this.cache.contacts.find((c) => c.id === updated.tenantId)?.name ?? updated.tenantId;
+        await this.writeAuditLog({
+          action: prev && prev.status !== updated.status ? 'status_change' : 'update',
+          entityType: 'lease',
+          entityId: id,
+          entityLabel: `${unit?.code ?? updated.unitId} · ${tenantName}`,
+          summary:
+            prev && prev.status !== updated.status
+              ? `Changed lease status from ${prev.status} to ${updated.status}.`
+              : `Updated lease terms for ${unit?.code ?? updated.unitId}.`,
+          details: `${formatPHP(updated.monthlyRent)}/mo · ${updated.startDate} to ${updated.endDate}`,
+        });
         this.emit();
         return updated;
       }
@@ -822,6 +1029,16 @@ export class FirestoreRepository implements CrmRepository {
       this.cache.leases = [created, ...this.cache.leases];
       if (created.status === 'active' && unit) unit.status = 'leased';
       await this.logActivity('lease', id, 'status_change', `Lease created for ${unit?.code ?? created.unitId}.`, userId);
+      const tenantName =
+        this.cache.contacts.find((c) => c.id === created.tenantId)?.name ?? created.tenantId;
+      await this.writeAuditLog({
+        action: 'create',
+        entityType: 'lease',
+        entityId: id,
+        entityLabel: `${unit?.code ?? created.unitId} · ${tenantName}`,
+        summary: `Created ${created.status} lease for ${unit?.code ?? created.unitId}.`,
+        details: `${formatPHP(created.monthlyRent)}/mo · ${created.startDate} to ${created.endDate}`,
+      });
       this.emit();
       return created;
     } catch (error) {
@@ -833,6 +1050,7 @@ export class FirestoreRepository implements CrmRepository {
     const lease = this.cache.leases.find((l) => l.id === leaseId);
     if (!lease) throw new Error('Lease not found.');
     assertCanCreateRenewal(lease, this.cache.deals);
+    const unit = this.cache.units.find((u) => u.id === lease.unitId);
 
     const now = new Date().toISOString();
     const renewalDeal: Deal = {
@@ -862,6 +1080,16 @@ export class FirestoreRepository implements CrmRepository {
       `Created renewal follow-up deal (${renewalDeal.id}).`,
       userId
     );
+    const tenantName =
+      this.cache.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
+    await this.writeAuditLog({
+      action: 'renewal_created',
+      entityType: 'lease',
+      entityId: lease.id,
+      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
+      summary: `Created renewal follow-up deal (${renewalDeal.id}) for ${unit?.code ?? lease.unitId}.`,
+      details: `Follow-up scheduled for ${renewalDeal.nextFollowUp} · ${formatPHP(renewalDeal.value)}/mo`,
+    });
     this.emit();
     return renewalDeal;
   }
@@ -904,16 +1132,36 @@ export class FirestoreRepository implements CrmRepository {
       relist ? 'Lease ended without renewal; unit relisted.' : 'Lease ended without renewal; unit marked vacant.',
       userId
     );
+    const tenantName =
+      this.cache.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
+    await this.writeAuditLog({
+      action: 'lease_ended',
+      entityType: 'lease',
+      entityId: leaseId,
+      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
+      summary: relist
+        ? `Ended lease without renewal and relisted ${unit?.code ?? lease.unitId}.`
+        : `Ended lease without renewal and marked ${unit?.code ?? lease.unitId} vacant.`,
+    });
     this.emit();
   }
 
   async deleteLease(id: string): Promise<void> {
+    const existingLease = this.cache.leases.find((l) => l.id === id);
+    const unit = existingLease ? this.cache.units.find((u) => u.id === existingLease.unitId) : undefined;
     try {
       await deleteDoc(doc(db, 'leases', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `leases/${id}`);
     }
     this.cache.leases = this.cache.leases.filter((l) => l.id !== id);
+    await this.writeAuditLog({
+      action: 'delete',
+      entityType: 'lease',
+      entityId: id,
+      entityLabel: unit?.code ?? id,
+      summary: `Deleted lease ${id}.`,
+    });
     this.emit();
   }
 
@@ -946,6 +1194,7 @@ export class FirestoreRepository implements CrmRepository {
         );
         const updated: JobOrder = { ...prev, ...input, id, updatedAt: now };
         this.cache.jobOrders = this.cache.jobOrders.map((j) => (j.id === id ? updated : j));
+        const unit = this.cache.units.find((u) => u.id === updated.unitId);
         if (prev && prev.stage !== updated.stage) {
           await this.logActivity(
             'jobOrder',
@@ -954,6 +1203,23 @@ export class FirestoreRepository implements CrmRepository {
             `Stage changed from ${prev.stage} to ${updated.stage}.`,
             userId
           );
+          await this.writeAuditLog({
+            action: 'stage_change',
+            entityType: 'jobOrder',
+            entityId: id,
+            entityLabel: updated.title,
+            summary: `Moved job order stage from ${prev.stage} to ${updated.stage}.`,
+            details: `Unit ${unit?.code ?? updated.unitId} · Assignee: ${updated.assignee}`,
+          });
+        } else {
+          await this.writeAuditLog({
+            action: 'update',
+            entityType: 'jobOrder',
+            entityId: id,
+            entityLabel: updated.title,
+            summary: `Updated job order "${updated.title}".`,
+            details: `Unit ${unit?.code ?? updated.unitId} · Stage: ${updated.stage}`,
+          });
         }
         this.emit();
         return updated;
@@ -974,6 +1240,15 @@ export class FirestoreRepository implements CrmRepository {
         `Created job order "${created.title}" in ${created.stage}.`,
         userId
       );
+      const unit = this.cache.units.find((u) => u.id === created.unitId);
+      await this.writeAuditLog({
+        action: 'create',
+        entityType: 'jobOrder',
+        entityId: id,
+        entityLabel: created.title,
+        summary: `Created ${created.category} job order "${created.title}" in ${created.stage}.`,
+        details: `Unit ${unit?.code ?? created.unitId} · Estimate ${formatPHP(created.estimate)}`,
+      });
       this.emit();
       return created;
     } catch (error) {
@@ -996,6 +1271,7 @@ export class FirestoreRepository implements CrmRepository {
     }
     order.stage = targetStage;
     order.updatedAt = now;
+    const unit = this.cache.units.find((u) => u.id === order.unitId);
     await this.logActivity(
       'jobOrder',
       orderId,
@@ -1003,16 +1279,32 @@ export class FirestoreRepository implements CrmRepository {
       `Stage changed from ${prevStage} to ${targetStage}.`,
       userId
     );
+    await this.writeAuditLog({
+      action: 'stage_change',
+      entityType: 'jobOrder',
+      entityId: orderId,
+      entityLabel: order.title,
+      summary: `Moved job order stage from ${prevStage} to ${targetStage}.`,
+      details: `Unit ${unit?.code ?? order.unitId} · Assignee: ${order.assignee}`,
+    });
     this.emit();
   }
 
   async deleteJobOrder(id: string): Promise<void> {
+    const existingOrder = this.cache.jobOrders.find((j) => j.id === id);
     try {
       await deleteDoc(doc(db, 'jobOrders', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `jobOrders/${id}`);
     }
     this.cache.jobOrders = this.cache.jobOrders.filter((j) => j.id !== id);
+    await this.writeAuditLog({
+      action: 'delete',
+      entityType: 'jobOrder',
+      entityId: id,
+      entityLabel: existingOrder?.title ?? id,
+      summary: `Deleted job order "${existingOrder?.title ?? id}".`,
+    });
     this.emit();
   }
 }

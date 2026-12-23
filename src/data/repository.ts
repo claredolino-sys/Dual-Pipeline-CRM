@@ -2,6 +2,9 @@ import {
   Activity,
   ActivityKind,
   ActivityRelatedType,
+  AppUser,
+  AuditAction,
+  AuditEntityType,
   Contact,
   CrmSnapshot,
   Deal,
@@ -21,20 +24,31 @@ export interface CloseLeaseInput {
   paymentDay: number;
 }
 
+export interface RecordAuditInput {
+  action: AuditAction;
+  entityType: AuditEntityType;
+  entityId: string;
+  entityLabel: string;
+  summary: string;
+  details?: string;
+  actor?: AppUser;
+}
+
 export interface CrmRepository {
   readonly mode: 'demo' | 'firebase';
   readonly teamMembers: TeamMember[];
 
+  setActor?(actor: AppUser): void;
   loadAll(): Promise<CrmSnapshot>;
   subscribe(listener: (snapshot: CrmSnapshot) => void): () => void;
 
   // Contacts
   saveContact(contact: Omit<Contact, 'id'> & { id?: string }, userId: string): Promise<Contact>;
-  deleteContact(id: string): Promise<void>;
+  deleteContact(id: string, userId?: string): Promise<void>;
 
   // Units
   saveUnit(unit: Omit<Unit, 'id'> & { id?: string }, userId: string): Promise<Unit>;
-  deleteUnit(id: string): Promise<void>;
+  deleteUnit(id: string, userId?: string): Promise<void>;
 
   // Deals (Rules 1, 2, 3, 7)
   saveDeal(deal: Omit<Deal, 'id' | 'createdAt'> & { id?: string; createdAt?: string }, userId: string): Promise<Deal>;
@@ -45,18 +59,18 @@ export interface CrmRepository {
     options?: { lostReason?: string }
   ): Promise<void>;
   closeLeaseDeal(dealId: string, leaseInput: CloseLeaseInput, userId: string): Promise<Lease>;
-  deleteDeal(id: string): Promise<void>;
+  deleteDeal(id: string, userId?: string): Promise<void>;
 
   // Leases (Rules 5, 6, 7)
   saveLease(lease: Omit<Lease, 'id'> & { id?: string }, userId: string): Promise<Lease>;
   createRenewalFollowUp(leaseId: string, agentId: string, userId: string): Promise<Deal>;
   endLeaseWithoutRenewal(leaseId: string, relist: boolean, userId: string): Promise<void>;
-  deleteLease(id: string): Promise<void>;
+  deleteLease(id: string, userId?: string): Promise<void>;
 
   // Job Orders (Rules 4, 7)
   saveJobOrder(order: Omit<JobOrder, 'id'> & { id?: string }, userId: string): Promise<JobOrder>;
   moveJobOrderStage(orderId: string, targetStage: JobStage, userId: string): Promise<void>;
-  deleteJobOrder(id: string): Promise<void>;
+  deleteJobOrder(id: string, userId?: string): Promise<void>;
 
   // Activities
   addActivity(
@@ -68,6 +82,9 @@ export interface CrmRepository {
     },
     userId: string
   ): Promise<Activity>;
+
+  // Admin Audit Trail
+  recordAudit?(entry: RecordAuditInput): Promise<void>;
 
   // Demo helper
   resetDemoData?(): Promise<void>;
