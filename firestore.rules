@@ -1,0 +1,311 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'clare.dolino@bipsu.edu.ph';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && userDocExists() && currentRole() == 'admin');
+    }
+
+    function isAgent() {
+      return isVerified() && userDocExists() && currentRole() == 'agent';
+    }
+
+    function isServiceCoordinator() {
+      return isVerified() && userDocExists() && currentRole() == 'service_coordinator';
+    }
+
+    function isWorkspaceMember() {
+      return isAdmin() || isAgent() || isServiceCoordinator();
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalId(data, key) {
+      return !(key in data) || isValidId(data[key]);
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['admin', 'agent', 'service_coordinator']
+        && isOptionalString(data, 'photoURL', 500)
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidContact(data, contactId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'email', 'types', 'notes'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'email', 'types', 'notes', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == contactId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 40
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.types is list && data.types.size() >= 1 && data.types.size() <= 4
+        && data.types.hasOnly(['owner', 'tenant', 'buyer', 'lead'])
+        && data.types[0] is string
+        && data.notes is string && data.notes.size() <= 2000
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidUnit(data, unitId) {
+      return data.keys().hasAll(['id', 'code', 'building', 'city', 'type', 'sizeSqm', 'furnishing', 'ownerId', 'listingType', 'price', 'status'])
+        && data.keys().hasOnly(['id', 'code', 'building', 'city', 'type', 'sizeSqm', 'furnishing', 'ownerId', 'ownerName', 'listingType', 'price', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == unitId && isValidId(data.id)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 32
+        && data.building is string && data.building.size() >= 2 && data.building.size() <= 120
+        && data.city in ['Makati', 'BGC', 'Quezon City']
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 40
+        && data.sizeSqm is number && data.sizeSqm > 0 && data.sizeSqm <= 10000
+        && data.furnishing in ['Unfurnished', 'Semi-Furnished', 'Fully Furnished']
+        && isValidId(data.ownerId)
+        && isOptionalString(data, 'ownerName', 120)
+        && data.listingType in ['rent', 'sale']
+        && data.price is number && data.price > 0 && data.price <= 1000000000
+        && data.status in ['vacant', 'listed', 'reserved', 'leased', 'sold']
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidDeal(data, dealId) {
+      return data.keys().hasAll(['id', 'contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'createdAt'])
+        && data.keys().hasOnly(['id', 'contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'lostReason', 'closedAt', 'renewalForLeaseId', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == dealId && isValidId(data.id)
+        && isValidId(data.contactId)
+        && isValidId(data.unitId)
+        && isValidId(data.agentId)
+        && data.type in ['lease', 'sale']
+        && data.stage in ['Inquiry', 'Qualified', 'Viewing', 'Negotiation', 'Reserved', 'Closed', 'Lost']
+        && data.value is number && data.value > 0 && data.value <= 1000000000
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 80
+        && data.nextFollowUp is string && data.nextFollowUp.size() >= 8 && data.nextFollowUp.size() <= 20
+        && isOptionalString(data, 'lostReason', 500)
+        && (data.stage != 'Lost' || (('lostReason' in data) && data.lostReason is string && data.lostReason.size() >= 3))
+        && isOptionalString(data, 'closedAt', 40)
+        && isOptionalId(data, 'renewalForLeaseId')
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidLease(data, leaseId) {
+      return data.keys().hasAll(['id', 'unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status'])
+        && data.keys().hasOnly(['id', 'unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == leaseId && isValidId(data.id)
+        && isValidId(data.unitId)
+        && isValidId(data.tenantId)
+        && data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 20
+        && data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 20
+        && data.monthlyRent is number && data.monthlyRent > 0 && data.monthlyRent <= 10000000
+        && data.deposit is number && data.deposit >= 0 && data.deposit <= 50000000
+        && data.paymentDay is number && data.paymentDay >= 1 && data.paymentDay <= 31
+        && data.status in ['active', 'ended', 'renewed']
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidJobOrder(data, jobOrderId) {
+      return data.keys().hasAll(['id', 'unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate'])
+        && data.keys().hasOnly(['id', 'unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == jobOrderId && isValidId(data.id)
+        && isValidId(data.unitId)
+        && isValidId(data.requesterId)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.description is string && data.description.size() <= 2000
+        && data.category in ['repair', 'furnishing', 'renovation']
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.stage in ['Requested', 'Assessment', 'Quoted', 'Approved', 'In Progress', 'Completed', 'Billed', 'Cancelled']
+        && data.assignee is string && data.assignee.size() <= 120
+        && data.estimate is number && data.estimate >= 0 && data.estimate <= 100000000
+        && data.actualCost is number && data.actualCost >= 0 && data.actualCost <= 100000000
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidActivity(data, activityId) {
+      return data.keys().hasAll(['id', 'relatedType', 'relatedId', 'kind', 'text', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'relatedType', 'relatedId', 'kind', 'text', 'userId', 'createdAt'])
+        && data.id is string && data.id == activityId && isValidId(data.id)
+        && data.relatedType in ['contact', 'unit', 'deal', 'lease', 'jobOrder']
+        && isValidId(data.relatedId)
+        && data.kind in ['call', 'message', 'viewing', 'note', 'status_change']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && isValidId(data.userId)
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isJobTransitionAllowed(prevStage, nextStage) {
+      return !(
+        prevStage in ['Requested', 'Assessment', 'Quoted', 'Cancelled'] &&
+        nextStage in ['In Progress', 'Completed', 'Billed']
+      );
+    }
+
+    // ---------- /users (PII isolated; users cannot change their own role) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == 'agent' && incoming().email == request.auth.token.email)
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'photoURL', 'updatedAt'])) ||
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- /contacts (Admin & Agent only) ----------
+    match /contacts/{contactId} {
+      allow get: if isValidId(contactId) && (isAdmin() || isAgent());
+      allow list: if isAdmin() || isAgent();
+      allow create: if isValidId(contactId)
+        && (isAdmin() || isAgent())
+        && isValidContact(incoming(), contactId);
+      allow update: if isValidId(contactId)
+        && isValidContact(incoming(), contactId)
+        && (isAdmin() || isAgent())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'types', 'notes', 'updatedAt']);
+      allow delete: if isValidId(contactId) && (isAdmin() || isAgent());
+    }
+
+    // ---------- /units (Admin, Agent, Service Coordinator) ----------
+    match /units/{unitId} {
+      allow get: if isValidId(unitId) && isWorkspaceMember();
+      allow list: if isWorkspaceMember();
+      allow create: if isValidId(unitId)
+        && (isAdmin() || isAgent())
+        && isValidUnit(incoming(), unitId);
+      allow update: if isValidId(unitId)
+        && isValidUnit(incoming(), unitId)
+        && incoming().id == existing().id
+        && (
+          ((isAdmin() || isAgent()) && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'building', 'city', 'type', 'sizeSqm', 'furnishing', 'ownerId', 'ownerName', 'listingType', 'price', 'status', 'updatedAt'])) ||
+          (isServiceCoordinator() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(unitId) && (isAdmin() || isAgent());
+    }
+
+    // ---------- /deals (Admin & Agent only) ----------
+    match /deals/{dealId} {
+      allow get: if isValidId(dealId) && (isAdmin() || isAgent());
+      allow list: if isAdmin() || isAgent();
+      allow create: if isValidId(dealId)
+        && (isAdmin() || isAgent())
+        && isValidDeal(incoming(), dealId);
+      allow update: if isValidId(dealId)
+        && isValidDeal(incoming(), dealId)
+        && (isAdmin() || isAgent())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'lostReason', 'closedAt', 'renewalForLeaseId', 'updatedAt']);
+      allow delete: if isValidId(dealId) && (isAdmin() || isAgent());
+    }
+
+    // ---------- /leases (Admin & Agent only) ----------
+    match /leases/{leaseId} {
+      allow get: if isValidId(leaseId) && (isAdmin() || isAgent());
+      allow list: if isAdmin() || isAgent();
+      allow create: if isValidId(leaseId)
+        && (isAdmin() || isAgent())
+        && isValidLease(incoming(), leaseId);
+      allow update: if isValidId(leaseId)
+        && isValidLease(incoming(), leaseId)
+        && (isAdmin() || isAgent())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status', 'updatedAt']);
+      allow delete: if isValidId(leaseId) && (isAdmin() || isAgent());
+    }
+
+    // ---------- /jobOrders (Admin & Service Coordinator; Rule 4 enforced) ----------
+    match /jobOrders/{jobOrderId} {
+      allow get: if isValidId(jobOrderId) && isWorkspaceMember();
+      allow list: if isWorkspaceMember();
+      allow create: if isValidId(jobOrderId)
+        && (isAdmin() || isServiceCoordinator())
+        && isValidJobOrder(incoming(), jobOrderId)
+        && incoming().stage in ['Requested', 'Assessment', 'Quoted', 'Approved', 'Cancelled'];
+      allow update: if isValidId(jobOrderId)
+        && isValidJobOrder(incoming(), jobOrderId)
+        && (isAdmin() || isServiceCoordinator())
+        && incoming().id == existing().id
+        && isJobTransitionAllowed(existing().stage, incoming().stage)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate', 'updatedAt']);
+      allow delete: if isValidId(jobOrderId) && (isAdmin() || isServiceCoordinator());
+    }
+
+    // ---------- /activities (Append-only audit log) ----------
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId) && isWorkspaceMember();
+      allow list: if isWorkspaceMember();
+      allow create: if isValidId(activityId)
+        && isWorkspaceMember()
+        && isValidActivity(incoming(), activityId)
+        && incoming().userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
+    }
+  }
+}

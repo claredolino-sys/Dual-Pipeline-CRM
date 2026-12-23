@@ -1,0 +1,165 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated workspace member profile and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "agent", "service_coordinator"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Property owners, tenants, buyers, and leads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 40 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "types": { "type": "array", "description": "Up to 4 contact roles (owner, tenant, buyer, lead)." },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "phone", "email", "types", "notes"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Managed residential or commercial unit in Metro Manila.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "building": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "enum": ["Makati", "BGC", "Quezon City"] },
+        "type": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sizeSqm": { "type": "number" },
+        "furnishing": { "type": "string", "enum": ["Unfurnished", "Semi-Furnished", "Fully Furnished"] },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "listingType": { "type": "string", "enum": ["rent", "sale"] },
+        "price": { "type": "number" },
+        "status": { "type": "string", "enum": ["vacant", "listed", "reserved", "leased", "sold"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "code", "building", "city", "type", "sizeSqm", "furnishing", "ownerId", "listingType", "price", "status"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "Property pipeline opportunity for lease or sale.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contactId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unitId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["lease", "sale"] },
+        "stage": { "type": "string", "enum": ["Inquiry", "Qualified", "Viewing", "Negotiation", "Reserved", "Closed", "Lost"] },
+        "value": { "type": "number" },
+        "source": { "type": "string", "maxLength": 80 },
+        "nextFollowUp": { "type": "string", "maxLength": 20 },
+        "lostReason": { "type": "string", "maxLength": 500 },
+        "closedAt": { "type": "string", "maxLength": 40 },
+        "renewalForLeaseId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "contactId", "unitId", "agentId", "type", "stage", "value", "source", "nextFollowUp", "createdAt"]
+    },
+    "Lease": {
+      "title": "Lease",
+      "description": "Active, renewed, or ended lease agreement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unitId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "monthlyRent": { "type": "number" },
+        "deposit": { "type": "number" },
+        "paymentDay": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "ended", "renewed"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "unitId", "tenantId", "startDate", "endDate", "monthlyRent", "deposit", "paymentDay", "status"]
+    },
+    "JobOrder": {
+      "title": "JobOrder",
+      "description": "Service pipeline ticket for repair, furnishing, or renovation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unitId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["repair", "furnishing", "renovation"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "stage": { "type": "string", "enum": ["Requested", "Assessment", "Quoted", "Approved", "In Progress", "Completed", "Billed", "Cancelled"] },
+        "assignee": { "type": "string", "maxLength": 120 },
+        "estimate": { "type": "number" },
+        "actualCost": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "unitId", "requesterId", "title", "description", "category", "priority", "stage", "assignee", "estimate", "actualCost", "dueDate"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Immutable audit log entry for notes, calls, viewings, and stage changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "relatedType": { "type": "string", "enum": ["contact", "unit", "deal", "lease", "jobOrder"] },
+        "relatedId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["call", "message", "viewing", "note", "status_change"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "relatedType", "relatedId", "kind", "text", "userId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles storing RBAC roles (never self-editable)."
+    },
+    "/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "Property CRM contacts directory."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Managed Metro Manila property units."
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Property sales and leasing pipeline records."
+    },
+    "/leases/{leaseId}": {
+      "schema": { "$ref": "#/entities/Lease" },
+      "description": "Active, renewed, and ended lease contracts."
+    },
+    "/jobOrders/{jobOrderId}": {
+      "schema": { "$ref": "#/entities/JobOrder" },
+      "description": "Service maintenance and renovation job orders."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "Audit log entries recording every stage change and CRM activity."
+    }
+  }
+}
