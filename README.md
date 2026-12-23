@@ -39,6 +39,13 @@ Firebase config is loaded from `firebase-applet-config.json` (including the expl
 4. The bootstrapped admin email configured in `firestore.rules` receives the `admin` role on first verified sign-in. Other new users receive the default `agent` role and **cannot** change their own `role` field. An admin can assign `service_coordinator` or `admin` roles in the `users` collection in Firestore.
 5. When signing in as Admin to an empty Firestore database, click **Load sample data** in the sidebar footer to populate the Metro Manila dataset once.
 
+### 3. Deploying to Netlify
+The project includes `netlify.toml` (`command = "npm run build"`, `publish = "dist"`) and `public/_redirects` so React Router routes resolve on page refresh.
+
+- **Option A — Git deploy (GitHub → Netlify)**: Push the repository to GitHub, import it in Netlify, and deploy with the preconfigured build settings (`npm run build` → `dist`).
+- **Option B — Manual deploy (Netlify Drop)**: Run `npm run build` locally and drag the generated `dist/` folder into Netlify Drop.
+- **Firebase Sign-In on Netlify**: Demo Mode works immediately with no extra setup. To enable **Sign in with Google** on your live site, add your Netlify hostname (e.g., `your-site.netlify.app`) under **Firebase Console → Authentication → Settings → Authorized domains**.
+
 ## Roles & Permissions
 | Role | Access |
 | :--- | :--- |
