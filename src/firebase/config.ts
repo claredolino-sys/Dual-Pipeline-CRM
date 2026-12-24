@@ -4,21 +4,29 @@ import { doc, Firestore, getDocFromServer, getFirestore } from 'firebase/firesto
 import localFirebaseConfig from 'virtual:firebase-config';
 import { BusinessRuleError } from '../types/crm';
 
-function readEnv(key: string): string {
-  const value = import.meta.env[key];
+function cleanEnv(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
 const resolvedConfig = {
-  apiKey: readEnv('VITE_FIREBASE_API_KEY') || localFirebaseConfig?.apiKey || '',
-  authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN') || localFirebaseConfig?.authDomain || '',
-  projectId: readEnv('VITE_FIREBASE_PROJECT_ID') || localFirebaseConfig?.projectId || '',
-  storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') || localFirebaseConfig?.storageBucket || '',
+  apiKey: cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY) || localFirebaseConfig?.apiKey || '',
+  authDomain:
+    cleanEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || localFirebaseConfig?.authDomain || '',
+  projectId:
+    cleanEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID) || localFirebaseConfig?.projectId || '',
+  storageBucket:
+    cleanEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
+    localFirebaseConfig?.storageBucket ||
+    '',
   messagingSenderId:
-    readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') || localFirebaseConfig?.messagingSenderId || '',
-  appId: readEnv('VITE_FIREBASE_APP_ID') || localFirebaseConfig?.appId || '',
+    cleanEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
+    localFirebaseConfig?.messagingSenderId ||
+    '',
+  appId: cleanEnv(import.meta.env.VITE_FIREBASE_APP_ID) || localFirebaseConfig?.appId || '',
   firestoreDatabaseId:
-    readEnv('VITE_FIREBASE_DATABASE_ID') || localFirebaseConfig?.firestoreDatabaseId || '',
+    cleanEnv(import.meta.env.VITE_FIREBASE_DATABASE_ID) ||
+    localFirebaseConfig?.firestoreDatabaseId ||
+    '',
 };
 
 export const isFirebaseConfigured = Boolean(
@@ -122,6 +130,21 @@ export function toSafeErrorMessage(err: unknown, fallback: string): string {
   if (!raw) return fallback;
 
   const lower = raw.toLowerCase();
+  const currentHost =
+    typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'this domain';
+
+  if (lower.includes('unauthorized-domain')) {
+    return `Domain "${currentHost}" is not authorized for Google sign-in. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (lower.includes('operation-not-allowed')) {
+    return 'Google sign-in is disabled for this project. Enable Google under Firebase Console → Authentication → Sign-in method.';
+  }
+  if (lower.includes('invalid-api-key') || lower.includes('app-not-authorized') || lower.includes('configuration-not-found')) {
+    return 'Firebase Web configuration is missing or invalid. Check your VITE_FIREBASE_* environment variables and redeploy.';
+  }
+  if (lower.includes('database') && (lower.includes('not_found') || lower.includes('does not exist'))) {
+    return 'Cloud Firestore database not found. Verify VITE_FIREBASE_DATABASE_ID matches your Firestore database ID.';
+  }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
     return 'You do not have permission to perform this action with your current role.';
   }
@@ -129,10 +152,13 @@ export function toSafeErrorMessage(err: unknown, fallback: string): string {
     return 'Sign-in was cancelled before completion.';
   }
   if (lower.includes('popup-blocked')) {
-    return 'Sign-in popup was blocked by your browser. Allow popups and try again.';
+    return 'Sign-in popup was blocked by your browser. Allow popups for this site and try again.';
+  }
+  if (lower.includes('account-exists-with-different-credential')) {
+    return 'An account already exists with this email using a different sign-in method.';
   }
   if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
-    return 'Unable to reach the cloud database. Please check your connection and try again.';
+    return 'Unable to reach Google/Firebase servers. Please check your connection and try again.';
   }
   if (lower.includes('quota')) {
     return 'Database usage quota reached. Please try again later.';

@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { LocalDemoRepository } from '../data/demoRepository';
 import { ensureUserProfile, FirestoreRepository } from '../data/firestoreRepository';
 import { CrmRepository } from '../data/repository';
@@ -118,6 +124,55 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     void testFirestoreConnection();
+
+    const isTopLevelWindow = (() => {
+      try {
+        return window.self === window.top;
+      } catch {
+        return false;
+      }
+    })();
+
+    if (isTopLevelWindow) {
+      void getRedirectResult(auth)
+        .then(async (cred) => {
+          if (!cred?.user) return;
+          try {
+            const profile = await ensureUserProfile({
+              uid: cred.user.uid,
+              displayName: cred.user.displayName,
+              email: cred.user.email,
+              photoURL: cred.user.photoURL,
+              emailVerified: cred.user.emailVerified,
+            });
+            const auditRepo = new FirestoreRepository(profile);
+            await auditRepo.recordAudit({
+              actor: profile,
+              action: 'auth',
+              entityType: 'user',
+              entityId: profile.uid,
+              entityLabel: profile.displayName,
+              summary: `${profile.displayName} signed in with Google.`,
+              details: profile.email,
+            });
+          } catch {
+            // Do not fail sign-in if audit logging encounters a transient error
+          }
+          notify({
+            kind: 'success',
+            title: 'Signed in with Google',
+            description: 'Workspace switched to live Cloud Firestore storage.',
+          });
+        })
+        .catch((err) => {
+          notify({
+            kind: 'error',
+            title: 'Google sign-in failed',
+            description: toSafeErrorMessage(err, 'Unable to complete Google sign-in.'),
+          });
+        });
+    }
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       try {
         if (fbUser) {
@@ -210,9 +265,9 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
       notify({
         kind: 'info',
-        title: 'Demo Mode active',
+        title: 'Cloud sign-in not configured',
         description:
-          'Cloud sign-in is not configured in this environment. You can continue using all CRM features in Demo Mode.',
+          'Set your VITE_FIREBASE_* environment variables in Netlify and redeploy to enable Google sign-in.',
       });
       return;
     }
@@ -245,10 +300,37 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
         description: 'Workspace switched to live Cloud Firestore storage.',
       });
     } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const isTopLevelWindow = (() => {
+        try {
+          return window.self === window.top;
+        } catch {
+          return false;
+        }
+      })();
+      if (
+        isTopLevelWindow &&
+        (errCode === 'auth/popup-blocked' || errCode === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          notify({
+            kind: 'error',
+            title: 'Google sign-in failed',
+            description: toSafeErrorMessage(redirectErr, 'Unable to redirect to Google sign-in.'),
+          });
+          return;
+        }
+      }
       notify({
         kind: 'error',
         title: 'Google sign-in failed',
-        description: toSafeErrorMessage(err, 'Popup was closed or blocked.'),
+        description: toSafeErrorMessage(err, 'Unable to sign in with Google.'),
       });
     }
   }, [notify]);
