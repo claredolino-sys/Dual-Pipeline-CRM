@@ -4,7 +4,13 @@ import { LocalDemoRepository } from '../data/demoRepository';
 import { ensureUserProfile, FirestoreRepository } from '../data/firestoreRepository';
 import { CrmRepository } from '../data/repository';
 import { DEMO_TEAM } from '../data/seed';
-import { auth, googleProvider, testFirestoreConnection } from '../firebase/config';
+import {
+  auth,
+  googleProvider,
+  isFirebaseConfigured,
+  testFirestoreConnection,
+  toSafeErrorMessage,
+} from '../firebase/config';
 import {
   AppUser,
   BusinessRuleError,
@@ -107,6 +113,10 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
 
   // Boot connection test + auth listener
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      return;
+    }
     void testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       try {
@@ -129,7 +139,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
         notify({
           kind: 'error',
           title: 'Account setup issue',
-          description: err instanceof Error ? err.message : 'Unable to load Firebase user profile.',
+          description: toSafeErrorMessage(err, 'Unable to load Firebase user profile.'),
         });
         setFirebaseUser(null);
         setFirestoreRepo(null);
@@ -197,6 +207,15 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signInWithGoogle = useCallback(async () => {
+    if (!isFirebaseConfigured || !auth || !googleProvider) {
+      notify({
+        kind: 'info',
+        title: 'Demo Mode active',
+        description:
+          'Cloud sign-in is not configured in this environment. You can continue using all CRM features in Demo Mode.',
+      });
+      return;
+    }
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       try {
@@ -229,12 +248,13 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       notify({
         kind: 'error',
         title: 'Google sign-in failed',
-        description: err instanceof Error ? err.message : 'Popup was closed or blocked.',
+        description: toSafeErrorMessage(err, 'Popup was closed or blocked.'),
       });
     }
   }, [notify]);
 
   const signOutToDemo = useCallback(async () => {
+    if (!auth) return;
     const previousUser = user;
     try {
       await signOut(auth);
@@ -256,7 +276,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       notify({
         kind: 'error',
         title: 'Sign-out failed',
-        description: err instanceof Error ? err.message : 'Please try again.',
+        description: toSafeErrorMessage(err, 'Please try again.'),
       });
     }
   }, [notify, user]);
@@ -268,7 +288,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       const snapshot = await repo.loadAll();
       setData(snapshot);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load workspace data.');
+      setError(toSafeErrorMessage(err, 'Unable to load workspace data.'));
     } finally {
       setLoading(false);
     }
@@ -292,7 +312,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       })
       .catch((err) => {
         if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to load workspace data.');
+          setError(toSafeErrorMessage(err, 'Unable to load workspace data.'));
         }
       })
       .finally(() => {
@@ -319,7 +339,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       notify({
         kind: 'error',
         title: 'Could not seed Firestore',
-        description: err instanceof Error ? err.message : 'Check your role permissions.',
+        description: toSafeErrorMessage(err, 'Check your role permissions.'),
       });
     } finally {
       setLoading(false);
@@ -341,7 +361,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
           notify({
             kind: 'error',
             title: 'Could not save changes',
-            description: err instanceof Error ? err.message : 'Please try again.',
+            description: toSafeErrorMessage(err, 'Please try again.'),
           });
         }
         return null;

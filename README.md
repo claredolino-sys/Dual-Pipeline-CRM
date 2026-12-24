@@ -28,7 +28,7 @@ npm run dev
 Open the app in the browser. It starts in **Demo Mode** as Admin with the full Metro Manila dataset loaded into `localStorage`. Use the sidebar dropdown to test **Agent** and **Service Coordinator** views.
 
 ### 2. Firebase Mode (Google Sign-In + Cloud Firestore)
-Firebase config is loaded from `firebase-applet-config.json` (including the explicit `firestoreDatabaseId`), and the hardened security rules live in `firestore.rules`.
+Firebase Web SDK configuration is loaded from `VITE_FIREBASE_*` environment variables (see `.env.example`) or the local gitignored `firebase-applet-config.json` provisioned by AI Studio. Hardened security rules live in `firestore.rules`.
 
 1. Enable **Google** as a sign-in provider in Firebase Authentication.
 2. Deploy or review `firestore.rules` (see `security_spec.md` for invariants and adversarial test cases):
@@ -36,20 +36,20 @@ Firebase config is loaded from `firebase-applet-config.json` (including the expl
    npx eslint firestore.rules
    ```
 3. In the app sidebar, click **Sign in with Google**.
-4. The bootstrapped admin email configured in `firestore.rules` receives the `admin` role on first verified sign-in. Other new users receive the default `agent` role and **cannot** change their own `role` field. An admin can assign `service_coordinator` or `admin` roles in the `users` collection in Firestore.
+4. The bootstrapped admin email configured server-side in `firestore.rules` receives the `admin` role on first verified sign-in. Other new users receive the default `agent` role and **cannot** change their own `role` field. An admin can assign `service_coordinator` or `admin` roles in the `users` collection in Firestore.
 5. When signing in as Admin to an empty Firestore database, click **Load sample data** in the sidebar footer to populate the Metro Manila dataset once.
 
 ### 3. Deploying to Netlify
 The project includes `netlify.toml` (`command = "npm run build"`, `publish = "dist"`) and `public/_redirects` so React Router routes resolve on page refresh.
 
-- **Option A — Git deploy (GitHub → Netlify)**: Push the repository to GitHub, import it in Netlify, and deploy with the preconfigured build settings (`npm run build` → `dist`).
+- **Option A — Git deploy (GitHub → Netlify)**: Push the repository to GitHub (`firebase-applet-config.json` is gitignored so credentials are never committed), import it in Netlify, and configure the `VITE_FIREBASE_*` variables from `.env.example` in **Netlify → Site configuration → Environment variables**. If omitted, the deployed app automatically runs in local **Demo Mode** without errors.
 - **Option B — Manual deploy (Netlify Drop)**: Run `npm run build` locally and drag the generated `dist/` folder into Netlify Drop.
 - **Firebase Sign-In on Netlify**: Demo Mode works immediately with no extra setup. To enable **Sign in with Google** on your live site, add your Netlify hostname (e.g., `your-site.netlify.app`) under **Firebase Console → Authentication → Settings → Authorized domains**.
 
 ## Roles & Permissions
 | Role | Access |
 | :--- | :--- |
-| **Admin** | Full access: Dashboard, Property Pipeline, Service Pipeline, Units, Contacts, Leases, and user role management. |
+| **Admin** | Full access: Dashboard, Property Pipeline, Service Pipeline, Units, Contacts, Leases, Audit Trail, and user role management. |
 | **Agent** | Contacts, Units, Property Pipeline, Leases, and Dashboard. |
 | **Service Coordinator** | Units (status updates) and Service Pipeline (job orders), plus Dashboard overview. |
 

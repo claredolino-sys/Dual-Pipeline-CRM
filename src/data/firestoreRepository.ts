@@ -13,10 +13,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  db,
   handleFirestoreError,
   OperationType,
+  requireDb,
 } from '../firebase/config';
 import {
   Activity,
@@ -69,7 +68,7 @@ export async function ensureUserProfile(firebaseUser: {
   photoURL: string | null;
   emailVerified: boolean;
 }): Promise<AppUser> {
-  const userRef = doc(db, 'users', firebaseUser.uid);
+  const userRef = doc(requireDb(), 'users', firebaseUser.uid);
   const path = `users/${firebaseUser.uid}`;
   try {
     const snap = await getDoc(userRef);
@@ -91,22 +90,34 @@ export async function ensureUserProfile(firebaseUser: {
     }
 
     const email = (firebaseUser.email ?? '').toLowerCase();
-    const initialRole: UserRole =
-      firebaseUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'agent';
     const now = new Date().toISOString();
-    const profile = stripUndefined({
+    const displayName = (firebaseUser.displayName ?? email.split('@')[0] ?? 'Member').slice(0, 120);
+    const baseProfile = stripUndefined({
       uid: firebaseUser.uid,
-      displayName: (firebaseUser.displayName ?? email.split('@')[0] ?? 'Member').slice(0, 120),
+      displayName,
       email,
-      role: initialRole,
       photoURL: firebaseUser.photoURL ?? undefined,
       createdAt: now,
       updatedAt: now,
     });
-    await setDoc(userRef, profile);
+
+    let initialRole: UserRole = 'agent';
+    if (firebaseUser.emailVerified) {
+      try {
+        await setDoc(userRef, { ...baseProfile, role: 'admin' });
+        initialRole = 'admin';
+      } catch {
+        // Server security rules allow 'admin' creation only for the bootstrapped admin;
+        // all other verified accounts receive the least-privilege 'agent' role.
+        await setDoc(userRef, { ...baseProfile, role: 'agent' });
+      }
+    } else {
+      await setDoc(userRef, { ...baseProfile, role: 'agent' });
+    }
+
     return {
       uid: firebaseUser.uid,
-      displayName: profile.displayName as string,
+      displayName,
       email,
       role: initialRole,
       photoURL: firebaseUser.photoURL ?? undefined,
@@ -170,7 +181,7 @@ export class FirestoreRepository implements CrmRepository {
 
   private async fetchCollection<T>(name: string, orderByDescField?: string): Promise<T[]> {
     try {
-      const col = collection(db, name);
+      const col = collection(requireDb(), name);
       const q = orderByDescField
         ? query(col, orderBy(orderByDescField, 'desc'), limit(COLLECTION_LIMIT))
         : query(col, limit(COLLECTION_LIMIT));
@@ -208,28 +219,28 @@ export class FirestoreRepository implements CrmRepository {
 
   async seedLiveWorkspace(userId: string): Promise<void> {
     const seed = buildSeedData();
-    const batch = writeBatch(db);
+    const batch = writeBatch(requireDb());
     seed.contacts.forEach((c) => {
-      batch.set(doc(db, 'contacts', c.id), stripUndefined({ ...c }));
+      batch.set(doc(requireDb(), 'contacts', c.id), stripUndefined({ ...c }));
     });
     seed.units.forEach((u) => {
-      batch.set(doc(db, 'units', u.id), stripUndefined({ ...u }));
+      batch.set(doc(requireDb(), 'units', u.id), stripUndefined({ ...u }));
     });
     seed.deals.forEach((d) => {
-      batch.set(doc(db, 'deals', d.id), stripUndefined({ ...d }));
+      batch.set(doc(requireDb(), 'deals', d.id), stripUndefined({ ...d }));
     });
     seed.leases.forEach((l) => {
-      batch.set(doc(db, 'leases', l.id), stripUndefined({ ...l }));
+      batch.set(doc(requireDb(), 'leases', l.id), stripUndefined({ ...l }));
     });
     seed.jobOrders.forEach((j) => {
-      batch.set(doc(db, 'jobOrders', j.id), stripUndefined({ ...j }));
+      batch.set(doc(requireDb(), 'jobOrders', j.id), stripUndefined({ ...j }));
     });
     seed.activities.forEach((a) => {
-      batch.set(doc(db, 'activities', a.id), stripUndefined({ ...a, userId }));
+      batch.set(doc(requireDb(), 'activities', a.id), stripUndefined({ ...a, userId }));
     });
     seed.auditLogs.forEach((aud) => {
       batch.set(
-        doc(db, 'auditLogs', aud.id),
+        doc(requireDb(), 'auditLogs', aud.id),
         stripUndefined({
           ...aud,
           actorId: userId,
@@ -279,7 +290,7 @@ export class FirestoreRepository implements CrmRepository {
       createdAt: new Date().toISOString(),
     };
     try {
-      await setDoc(doc(db, 'auditLogs', entry.id), stripUndefined({ ...entry }));
+      await setDoc(doc(requireDb(), 'auditLogs', entry.id), stripUndefined({ ...entry }));
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `auditLogs/${entry.id}`);
     }
@@ -308,7 +319,7 @@ export class FirestoreRepository implements CrmRepository {
       createdAt: new Date().toISOString(),
     };
     try {
-      await setDoc(doc(db, 'activities', entry.id), entry);
+      await setDoc(doc(requireDb(), 'activities', entry.id), entry);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `activities/${entry.id}`);
     }
@@ -360,9 +371,9 @@ export class FirestoreRepository implements CrmRepository {
     try {
       if (input.id) {
         const ownedUnits = this.cache.units.filter((u) => u.ownerId === id && u.ownerName !== input.name);
-        const batch = writeBatch(db);
+        const batch = writeBatch(requireDb());
         batch.update(
-          doc(db, 'contacts', id),
+          doc(requireDb(), 'contacts', id),
           stripUndefined({
             name: input.name,
             phone: input.phone,
@@ -373,7 +384,7 @@ export class FirestoreRepository implements CrmRepository {
           })
         );
         ownedUnits.forEach((u) => {
-          batch.update(doc(db, 'units', u.id), { ownerName: input.name, updatedAt: now });
+          batch.update(doc(requireDb(), 'units', u.id), { ownerName: input.name, updatedAt: now });
         });
         await batch.commit();
 
@@ -396,7 +407,7 @@ export class FirestoreRepository implements CrmRepository {
         return updated;
       }
       const created: Contact = { ...input, id, createdAt: now, updatedAt: now };
-      await setDoc(doc(db, 'contacts', id), stripUndefined({ ...created }));
+      await setDoc(doc(requireDb(), 'contacts', id), stripUndefined({ ...created }));
       this.cache.contacts = [created, ...this.cache.contacts];
       await this.logActivity('contact', id, 'note', `Created contact ${created.name}.`, userId);
       await this.writeAuditLog({
@@ -417,7 +428,7 @@ export class FirestoreRepository implements CrmRepository {
   async deleteContact(id: string): Promise<void> {
     const existingContact = this.cache.contacts.find((c) => c.id === id);
     try {
-      await deleteDoc(doc(db, 'contacts', id));
+      await deleteDoc(doc(requireDb(), 'contacts', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `contacts/${id}`);
     }
@@ -443,10 +454,10 @@ export class FirestoreRepository implements CrmRepository {
       if (input.id) {
         const prev = this.cache.units.find((u) => u.id === id);
         if (this.role === 'service_coordinator') {
-          await updateDoc(doc(db, 'units', id), { status: input.status, updatedAt: now });
+          await updateDoc(doc(requireDb(), 'units', id), { status: input.status, updatedAt: now });
         } else {
           await updateDoc(
-            doc(db, 'units', id),
+            doc(requireDb(), 'units', id),
             stripUndefined({
               code: input.code,
               building: input.building,
@@ -507,7 +518,7 @@ export class FirestoreRepository implements CrmRepository {
         createdAt: now,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'units', id), stripUndefined({ ...created }));
+      await setDoc(doc(requireDb(), 'units', id), stripUndefined({ ...created }));
       this.cache.units = [created, ...this.cache.units];
       await this.logActivity('unit', id, 'note', `Added unit ${created.code} (${created.building}).`, userId);
       await this.writeAuditLog({
@@ -528,7 +539,7 @@ export class FirestoreRepository implements CrmRepository {
   async deleteUnit(id: string): Promise<void> {
     const existingUnit = this.cache.units.find((u) => u.id === id);
     try {
-      await deleteDoc(doc(db, 'units', id));
+      await deleteDoc(doc(requireDb(), 'units', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `units/${id}`);
     }
@@ -562,15 +573,15 @@ export class FirestoreRepository implements CrmRepository {
         assertCanReserveUnit(candidate, this.cache.deals, nextUnit);
         const prevUnit = this.cache.units.find((u) => u.id === prev.unitId);
         try {
-          const batch = writeBatch(db);
+          const batch = writeBatch(requireDb());
           if (prevUnit && prevUnit.status === 'reserved') {
-            batch.update(doc(db, 'units', prevUnit.id), { status: 'listed', updatedAt: now });
+            batch.update(doc(requireDb(), 'units', prevUnit.id), { status: 'listed', updatedAt: now });
           }
           if (nextUnit) {
-            batch.update(doc(db, 'units', nextUnit.id), { status: 'reserved', updatedAt: now });
+            batch.update(doc(requireDb(), 'units', nextUnit.id), { status: 'reserved', updatedAt: now });
           }
           batch.update(
-            doc(db, 'deals', id),
+            doc(requireDb(), 'deals', id),
             stripUndefined({
               contactId: input.contactId,
               unitId: input.unitId,
@@ -635,7 +646,7 @@ export class FirestoreRepository implements CrmRepository {
         if (unitChanged && prev.stage === 'Reserved') {
           const prevUnit = this.cache.units.find((u) => u.id === oldUnitId);
           if (prevUnit && prevUnit.status === 'reserved') {
-            await updateDoc(doc(db, 'units', prevUnit.id), { status: 'listed', updatedAt: now });
+            await updateDoc(doc(requireDb(), 'units', prevUnit.id), { status: 'listed', updatedAt: now });
             prevUnit.status = 'listed';
           }
         }
@@ -655,7 +666,7 @@ export class FirestoreRepository implements CrmRepository {
         updatedAt: now,
       });
       try {
-        await updateDoc(doc(db, 'deals', id), updatedFields);
+        await updateDoc(doc(requireDb(), 'deals', id), updatedFields);
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `deals/${id}`);
       }
@@ -699,13 +710,13 @@ export class FirestoreRepository implements CrmRepository {
     }
 
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'deals', id), stripUndefined({ ...tempDeal }));
+      const batch = writeBatch(requireDb());
+      batch.set(doc(requireDb(), 'deals', id), stripUndefined({ ...tempDeal }));
       if (tempDeal.stage === 'Reserved' && nextUnit) {
-        batch.update(doc(db, 'units', nextUnit.id), { status: 'reserved', updatedAt: now });
+        batch.update(doc(requireDb(), 'units', nextUnit.id), { status: 'reserved', updatedAt: now });
       }
       if (tempDeal.stage === 'Closed' && tempDeal.type === 'sale' && nextUnit) {
-        batch.update(doc(db, 'units', nextUnit.id), { status: 'sold', updatedAt: now });
+        batch.update(doc(requireDb(), 'units', nextUnit.id), { status: 'sold', updatedAt: now });
       }
       await batch.commit();
     } catch (error) {
@@ -790,10 +801,10 @@ export class FirestoreRepository implements CrmRepository {
     }
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'deals', dealId), dealUpdate);
+      const batch = writeBatch(requireDb());
+      batch.update(doc(requireDb(), 'deals', dealId), dealUpdate);
       if (unit && unitNextStatus) {
-        batch.update(doc(db, 'units', unit.id), { status: unitNextStatus, updatedAt: now });
+        batch.update(doc(requireDb(), 'units', unit.id), { status: unitNextStatus, updatedAt: now });
       }
       await batch.commit();
     } catch (error) {
@@ -859,19 +870,19 @@ export class FirestoreRepository implements CrmRepository {
     };
 
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'leases', newLease.id), stripUndefined({ ...newLease }));
-      batch.update(doc(db, 'deals', dealId), {
+      const batch = writeBatch(requireDb());
+      batch.set(doc(requireDb(), 'leases', newLease.id), stripUndefined({ ...newLease }));
+      batch.update(doc(requireDb(), 'deals', dealId), {
         stage: 'Closed',
         value: leaseInput.monthlyRent,
         closedAt: now,
         updatedAt: now,
       });
-      batch.update(doc(db, 'units', unit!.id), { status: 'leased', updatedAt: now });
+      batch.update(doc(requireDb(), 'units', unit!.id), { status: 'leased', updatedAt: now });
       if (deal.renewalForLeaseId) {
         const prevLease = this.cache.leases.find((l) => l.id === deal.renewalForLeaseId);
         if (prevLease && prevLease.status === 'active') {
-          batch.update(doc(db, 'leases', prevLease.id), { status: 'renewed', updatedAt: now });
+          batch.update(doc(requireDb(), 'leases', prevLease.id), { status: 'renewed', updatedAt: now });
           prevLease.status = 'renewed';
         }
       }
@@ -919,11 +930,11 @@ export class FirestoreRepository implements CrmRepository {
     const unit = deal ? this.cache.units.find((u) => u.id === deal.unitId) : undefined;
     const now = new Date().toISOString();
     try {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'deals', id));
+      const batch = writeBatch(requireDb());
+      batch.delete(doc(requireDb(), 'deals', id));
       if (deal && deal.stage === 'Reserved') {
         if (unit && unit.status === 'reserved') {
-          batch.update(doc(db, 'units', unit.id), { status: 'listed', updatedAt: now });
+          batch.update(doc(requireDb(), 'units', unit.id), { status: 'listed', updatedAt: now });
           unit.status = 'listed';
         }
       }
@@ -951,9 +962,9 @@ export class FirestoreRepository implements CrmRepository {
     try {
       if (input.id) {
         const prev = this.cache.leases.find((l) => l.id === id);
-        const batch = writeBatch(db);
+        const batch = writeBatch(requireDb());
         batch.update(
-          doc(db, 'leases', id),
+          doc(requireDb(), 'leases', id),
           stripUndefined({
             unitId: input.unitId,
             tenantId: input.tenantId,
@@ -968,14 +979,14 @@ export class FirestoreRepository implements CrmRepository {
         );
         let unitStatusChangedTo: Unit['status'] | null = null;
         if (input.status === 'active' && unit) {
-          batch.update(doc(db, 'units', unit.id), { status: 'leased', updatedAt: now });
+          batch.update(doc(requireDb(), 'units', unit.id), { status: 'leased', updatedAt: now });
           if (unit.status !== 'leased') unitStatusChangedTo = 'leased';
         } else if (prev?.status === 'active' && input.status === 'ended' && unit) {
           const anotherActive = this.cache.leases.find(
             (l) => l.id !== id && l.unitId === unit.id && l.status === 'active'
           );
           if (!anotherActive) {
-            batch.update(doc(db, 'units', unit.id), { status: 'vacant', updatedAt: now });
+            batch.update(doc(requireDb(), 'units', unit.id), { status: 'vacant', updatedAt: now });
             unitStatusChangedTo = 'vacant';
           }
         }
@@ -1020,10 +1031,10 @@ export class FirestoreRepository implements CrmRepository {
       }
 
       const created: Lease = { ...input, id, createdAt: now, updatedAt: now };
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'leases', id), stripUndefined({ ...created }));
+      const batch = writeBatch(requireDb());
+      batch.set(doc(requireDb(), 'leases', id), stripUndefined({ ...created }));
       if (created.status === 'active' && unit) {
-        batch.update(doc(db, 'units', unit.id), { status: 'leased', updatedAt: now });
+        batch.update(doc(requireDb(), 'units', unit.id), { status: 'leased', updatedAt: now });
       }
       await batch.commit();
       this.cache.leases = [created, ...this.cache.leases];
@@ -1068,7 +1079,7 @@ export class FirestoreRepository implements CrmRepository {
       updatedAt: now,
     };
     try {
-      await setDoc(doc(db, 'deals', renewalDeal.id), stripUndefined({ ...renewalDeal }));
+      await setDoc(doc(requireDb(), 'deals', renewalDeal.id), stripUndefined({ ...renewalDeal }));
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `deals/${renewalDeal.id}`);
     }
@@ -1104,10 +1115,10 @@ export class FirestoreRepository implements CrmRepository {
     const nextUnitStatus = relist ? 'listed' : 'vacant';
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'leases', leaseId), { status: 'ended', updatedAt: now });
+      const batch = writeBatch(requireDb());
+      batch.update(doc(requireDb(), 'leases', leaseId), { status: 'ended', updatedAt: now });
       if (unit) {
-        batch.update(doc(db, 'units', unit.id), { status: nextUnitStatus, updatedAt: now });
+        batch.update(doc(requireDb(), 'units', unit.id), { status: nextUnitStatus, updatedAt: now });
       }
       await batch.commit();
     } catch (error) {
@@ -1150,7 +1161,7 @@ export class FirestoreRepository implements CrmRepository {
     const existingLease = this.cache.leases.find((l) => l.id === id);
     const unit = existingLease ? this.cache.units.find((u) => u.id === existingLease.unitId) : undefined;
     try {
-      await deleteDoc(doc(db, 'leases', id));
+      await deleteDoc(doc(requireDb(), 'leases', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `leases/${id}`);
     }
@@ -1176,7 +1187,7 @@ export class FirestoreRepository implements CrmRepository {
           assertJobOrderTransition(prev, input.stage);
         }
         await updateDoc(
-          doc(db, 'jobOrders', id),
+          doc(requireDb(), 'jobOrders', id),
           stripUndefined({
             unitId: input.unitId,
             requesterId: input.requesterId,
@@ -1231,7 +1242,7 @@ export class FirestoreRepository implements CrmRepository {
         );
       }
       const created: JobOrder = { ...input, id, createdAt: now, updatedAt: now };
-      await setDoc(doc(db, 'jobOrders', id), stripUndefined({ ...created }));
+      await setDoc(doc(requireDb(), 'jobOrders', id), stripUndefined({ ...created }));
       this.cache.jobOrders = [created, ...this.cache.jobOrders];
       await this.logActivity(
         'jobOrder',
@@ -1265,7 +1276,7 @@ export class FirestoreRepository implements CrmRepository {
     const prevStage = order.stage;
     const now = new Date().toISOString();
     try {
-      await updateDoc(doc(db, 'jobOrders', orderId), { stage: targetStage, updatedAt: now });
+      await updateDoc(doc(requireDb(), 'jobOrders', orderId), { stage: targetStage, updatedAt: now });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `jobOrders/${orderId}`);
     }
@@ -1293,7 +1304,7 @@ export class FirestoreRepository implements CrmRepository {
   async deleteJobOrder(id: string): Promise<void> {
     const existingOrder = this.cache.jobOrders.find((j) => j.id === id);
     try {
-      await deleteDoc(doc(db, 'jobOrders', id));
+      await deleteDoc(doc(requireDb(), 'jobOrders', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `jobOrders/${id}`);
     }

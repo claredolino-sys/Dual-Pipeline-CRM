@@ -9,6 +9,41 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'optional-firebase-config',
+        resolveId(id) {
+          if (id === 'virtual:firebase-config') {
+            return '\0virtual:firebase-config';
+          }
+          return null;
+        },
+        load(id) {
+          if (id !== '\0virtual:firebase-config') {
+            return null;
+          }
+          const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+          if (fs.existsSync(cfgPath)) {
+            try {
+              const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Record<string, unknown>;
+              const publicWebConfig = {
+                apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+                authDomain: typeof raw.authDomain === 'string' ? raw.authDomain : '',
+                projectId: typeof raw.projectId === 'string' ? raw.projectId : '',
+                storageBucket: typeof raw.storageBucket === 'string' ? raw.storageBucket : '',
+                messagingSenderId:
+                  typeof raw.messagingSenderId === 'string' ? raw.messagingSenderId : '',
+                appId: typeof raw.appId === 'string' ? raw.appId : '',
+                firestoreDatabaseId:
+                  typeof raw.firestoreDatabaseId === 'string' ? raw.firestoreDatabaseId : '',
+              };
+              return `export default ${JSON.stringify(publicWebConfig)};`;
+            } catch {
+              return 'export default null;';
+            }
+          }
+          return 'export default null;';
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

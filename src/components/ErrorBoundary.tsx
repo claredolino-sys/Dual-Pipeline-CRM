@@ -1,4 +1,5 @@
 import React from 'react';
+import { toSafeErrorMessage } from '../firebase/config';
 
 interface State {
   hasError: boolean;
@@ -9,11 +10,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   state: State = { hasError: false, message: '' };
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, message: error.message || 'An unexpected error occurred.' };
+    return {
+      hasError: true,
+      message: toSafeErrorMessage(error, 'An unexpected error occurred.'),
+    };
   }
 
   componentDidCatch(error: Error): void {
-    console.error('Unhandled UI error:', error);
+    console.error('Unhandled UI error:', toSafeErrorMessage(error, 'Unexpected error'));
   }
 
   render() {

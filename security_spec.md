@@ -15,7 +15,7 @@
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Self role escalation on create**: Non-admin creates `/users/u1` with `{ role: "admin" }`.
 2. **Self role escalation on update**: Agent updates `/users/u1` changing `role` from `"agent"` to `"admin"`.
-3. **Unverified email spoof**: Authenticated request with `email: "clare.dolino@bipsu.edu.ph"` and `email_verified: false`.
+3. **Unverified email spoof**: Authenticated request with `email: "<bootstrapped-admin-email>"` and `email_verified: false`.
 4. **Shadow field injection**: Creating a contact with extra field `isAdmin: true`.
 5. **Cross-role PII leak**: Service Coordinator calls `get` or `list` on `/contacts`.
 6. **Cross-role pipeline mutation**: Service Coordinator tries to create/update a `/deals/{dealId}` document.
