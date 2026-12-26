@@ -16,7 +16,9 @@ import { Modal } from '../components/ui/Modal';
 import { ErrorState, LoadingState } from '../components/ui/StateViews';
 import { useCrm } from '../context/CrmContext';
 import {
-  requiresLeaseForm,
+  isDealHoldingReservation,
+  requiresContractModal,
+  requiresHandoverModal,
   requiresLostReasonModal,
 } from '../data/businessRules';
 import {
@@ -59,7 +61,7 @@ function DealCard({
   });
 
   const overdue =
-    deal.stage !== 'Closed' && deal.stage !== 'Lost' && isOverdue(deal.nextFollowUp);
+    deal.stage !== 'Handover' && deal.stage !== 'Lost' && isOverdue(deal.nextFollowUp);
 
   const style = transform
     ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
@@ -104,6 +106,16 @@ function DealCard({
           {formatPHPCompact(deal.value)}
         </span>
       </div>
+
+      {(deal.contractLeaseId || deal.saleRecord || deal.handoverDate) && (
+        <p className="mt-1.5 truncate text-[11px] text-teal-700">
+          {deal.handoverDate
+            ? `Handover ${formatDate(deal.handoverDate)}`
+            : deal.saleRecord
+            ? `Sale ${deal.saleRecord.referenceNo}`
+            : 'Lease linked'}
+        </p>
+      )}
 
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px]">
         <span className="truncate text-slate-500">{agentName}</span>
@@ -174,6 +186,7 @@ interface DealFormState {
   type: DealType;
   stage: DealStage;
   value: string;
+  commissionAmount: string;
   source: string;
   nextFollowUp: string;
   lostReason: string;
@@ -209,8 +222,8 @@ export function PropertyPipelinePage() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [selectedDealForTimeline, setSelectedDealForTimeline] = useState<Deal | null>(null);
 
-  // Rule 2: Close Lease modal
-  const [closingLeaseDeal, setClosingLeaseDeal] = useState<Deal | null>(null);
+  // Contract modal (Lease agreement for rent, Sale record for sale)
+  const [contractDeal, setContractDeal] = useState<Deal | null>(null);
   const [leaseForm, setLeaseForm] = useState({
     startDate: addDaysISO(0),
     endDate: addDaysISO(365),
@@ -218,9 +231,21 @@ export function PropertyPipelinePage() {
     deposit: '',
     paymentDay: '5',
   });
-  const [leaseErrors, setLeaseErrors] = useState<Record<string, string>>({});
+  const [saleForm, setSaleForm] = useState({
+    referenceNo: '',
+    signedDate: addDaysISO(0),
+    salePrice: '',
+    paymentTerms: '',
+    notes: '',
+  });
+  const [contractErrors, setContractErrors] = useState<Record<string, string>>({});
 
-  // Rule 3: Lost reason modal
+  // Handover date modal
+  const [handoverDeal, setHandoverDeal] = useState<Deal | null>(null);
+  const [handoverDate, setHandoverDate] = useState(addDaysISO(0));
+  const [handoverError, setHandoverError] = useState('');
+
+  // Lost reason modal
   const [lostTargetDeal, setLostTargetDeal] = useState<Deal | null>(null);
   const [lostReasonText, setLostReasonText] = useState('');
   const [lostReasonError, setLostReasonError] = useState('');
@@ -237,7 +262,8 @@ export function PropertyPipelinePage() {
       return (
         contact.includes(q) ||
         unit.includes(q) ||
-        d.source.toLowerCase().includes(q)
+        d.source.toLowerCase().includes(q) ||
+        (d.saleRecord?.referenceNo ?? '').toLowerCase().includes(q)
       );
     });
   }, [data, search, typeFilter, agentFilter, resolveContactName, resolveUnitCode]);
@@ -252,12 +278,14 @@ export function PropertyPipelinePage() {
     [teamMembers]
   );
 
-  const triggerStageTransition = async (deal: Deal, targetStage: DealStage) => {
-    if (!canEdit || deal.stage === targetStage) return;
+  const selectableContacts = useMemo(
+    () => (data?.contacts ?? []).filter((c) => c.types.some((t) => t !== 'vendor')),
+    [data]
+  );
 
-    // Rule 2: Lease deal closing opens lease agreement form
-    if (requiresLeaseForm(deal, targetStage)) {
-      const unit = data?.units.find((u) => u.id === deal.unitId);
+  const openContractModal = (deal: Deal) => {
+    const unit = data?.units.find((u) => u.id === deal.unitId);
+    if (deal.type === 'lease') {
       const rent = deal.value > 0 ? deal.value : unit?.price ?? 40000;
       setLeaseForm({
         startDate: addDaysISO(0),
@@ -266,12 +294,35 @@ export function PropertyPipelinePage() {
         deposit: String(rent * 2),
         paymentDay: '5',
       });
-      setLeaseErrors({});
-      setClosingLeaseDeal(deal);
+    } else {
+      const price = deal.value > 0 ? deal.value : unit?.price ?? 5000000;
+      setSaleForm({
+        referenceNo: deal.saleRecord?.referenceNo ?? '',
+        signedDate: deal.saleRecord?.signedDate ?? addDaysISO(0),
+        salePrice: String(deal.saleRecord?.salePrice ?? price),
+        paymentTerms: deal.saleRecord?.paymentTerms ?? '20% DP, 80% bank financing',
+        notes: deal.saleRecord?.notes ?? '',
+      });
+    }
+    setContractErrors({});
+    setContractDeal(deal);
+  };
+
+  const triggerStageTransition = async (deal: Deal, targetStage: DealStage) => {
+    if (!canEdit || deal.stage === targetStage) return;
+
+    if (requiresContractModal(deal, targetStage)) {
+      openContractModal(deal);
       return;
     }
 
-    // Rule 3: Moving to Lost requires a reason
+    if (requiresHandoverModal(deal, targetStage)) {
+      setHandoverDate(deal.handoverDate ?? addDaysISO(0));
+      setHandoverError('');
+      setHandoverDeal(deal);
+      return;
+    }
+
     if (requiresLostReasonModal(deal, targetStage)) {
       setLostReasonText('');
       setLostReasonError('');
@@ -280,10 +331,8 @@ export function PropertyPipelinePage() {
     }
 
     const msg =
-      targetStage === 'Reserved'
+      targetStage === 'Offer/Docs'
         ? `${resolveUnitCode(deal.unitId)} reserved`
-        : targetStage === 'Closed' && deal.type === 'sale'
-        ? `Sale closed; ${resolveUnitCode(deal.unitId)} marked sold`
         : `Deal moved to ${targetStage}`;
 
     await runAction(() => repo.moveDealStage(deal.id, targetStage, user.uid), msg);
@@ -307,14 +356,19 @@ export function PropertyPipelinePage() {
 
   const openCreateModal = () => {
     if (!data) return;
-    const defaultUnit = data.units.find((u) => u.status === 'listed' || u.status === 'vacant') ?? data.units[0];
+    const defaultUnit =
+      data.units.find((u) => u.status === 'listed' || u.status === 'vacant') ?? data.units[0];
     setForm({
-      contactId: data.contacts[0]?.id ?? '',
+      contactId: selectableContacts[0]?.id ?? data.contacts[0]?.id ?? '',
       unitId: defaultUnit?.id ?? '',
       agentId: agents[0]?.id ?? user.uid,
       type: defaultUnit?.listingType === 'sale' ? 'sale' : 'lease',
       stage: 'Inquiry',
       value: String(defaultUnit?.price ?? 45000),
+      commissionAmount:
+        defaultUnit?.listingType === 'sale'
+          ? String(Math.round((defaultUnit?.price ?? 0) * 0.03))
+          : String(defaultUnit?.price ?? 45000),
       source: 'Property Portal',
       nextFollowUp: addDaysISO(2),
       lostReason: '',
@@ -333,6 +387,7 @@ export function PropertyPipelinePage() {
       type: deal.type,
       stage: deal.stage,
       value: String(deal.value),
+      commissionAmount: deal.commissionAmount !== undefined ? String(deal.commissionAmount) : '',
       source: deal.source,
       nextFollowUp: deal.nextFollowUp,
       lostReason: deal.lostReason ?? '',
@@ -350,6 +405,11 @@ export function PropertyPipelinePage() {
     if (!form.unitId) errs.unitId = 'Select a unit.';
     const val = Number(form.value);
     if (!Number.isFinite(val) || val <= 0) errs.value = 'Enter a valid PHP deal value.';
+    const commRaw = form.commissionAmount.trim();
+    const comm = commRaw === '' ? undefined : Number(commRaw);
+    if (comm !== undefined && (!Number.isFinite(comm) || comm < 0)) {
+      errs.commissionAmount = 'Commission must be 0 or higher.';
+    }
     if (!form.nextFollowUp) errs.nextFollowUp = 'Follow-up date is required.';
     if (form.stage === 'Lost' && form.lostReason.trim().length < 3) {
       errs.lostReason = 'Enter a reason before marking this deal Lost.';
@@ -357,11 +417,19 @@ export function PropertyPipelinePage() {
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) return;
 
-    // If editing an existing lease deal and switching stage to Closed, redirect to lease form
-    if (form.id && selectedDealForTimeline && requiresLeaseForm(selectedDealForTimeline, form.stage)) {
-      setDealModalOpen(false);
-      await triggerStageTransition(selectedDealForTimeline, 'Closed');
-      return;
+    if (form.id && selectedDealForTimeline) {
+      if (requiresContractModal({ ...selectedDealForTimeline, type: form.type }, form.stage)) {
+        setDealModalOpen(false);
+        openContractModal({ ...selectedDealForTimeline, type: form.type, value: val });
+        return;
+      }
+      if (requiresHandoverModal(selectedDealForTimeline, form.stage)) {
+        setDealModalOpen(false);
+        setHandoverDate(selectedDealForTimeline.handoverDate ?? addDaysISO(0));
+        setHandoverError('');
+        setHandoverDeal(selectedDealForTimeline);
+        return;
+      }
     }
 
     const saved = await runAction(
@@ -375,6 +443,7 @@ export function PropertyPipelinePage() {
             type: form.type,
             stage: form.stage,
             value: val,
+            commissionAmount: comm,
             source: form.source.trim() || 'Direct',
             nextFollowUp: form.nextFollowUp,
             lostReason: form.stage === 'Lost' ? form.lostReason.trim() : undefined,
@@ -386,42 +455,87 @@ export function PropertyPipelinePage() {
     if (saved) setDealModalOpen(false);
   };
 
-  const handleSubmitLeaseClose = async (e: React.FormEvent) => {
+  const handleSubmitContract = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!closingLeaseDeal) return;
+    if (!contractDeal) return;
     const errs: Record<string, string> = {};
-    const rent = Number(leaseForm.monthlyRent);
-    const deposit = Number(leaseForm.deposit);
-    const payDay = Number(leaseForm.paymentDay);
-    if (!leaseForm.startDate) errs.startDate = 'Start date is required.';
-    if (!leaseForm.endDate) errs.endDate = 'End date is required.';
-    if (leaseForm.endDate <= leaseForm.startDate) {
-      errs.endDate = 'End date must be after start date.';
-    }
-    if (!Number.isFinite(rent) || rent <= 0) errs.monthlyRent = 'Enter a valid monthly rent.';
-    if (!Number.isFinite(deposit) || deposit < 0) errs.deposit = 'Enter a valid deposit.';
-    if (!Number.isInteger(payDay) || payDay < 1 || payDay > 31) {
-      errs.paymentDay = 'Day must be between 1 and 31.';
-    }
-    setLeaseErrors(errs);
-    if (Object.keys(errs).length > 0) return;
 
-    const lease = await runAction(
-      () =>
-        repo.closeLeaseDeal(
-          closingLeaseDeal.id,
-          {
-            startDate: leaseForm.startDate,
-            endDate: leaseForm.endDate,
-            monthlyRent: rent,
-            deposit,
-            paymentDay: payDay,
-          },
-          user.uid
-        ),
-      `Lease created; ${resolveUnitCode(closingLeaseDeal.unitId)} is now leased`
+    if (contractDeal.type === 'lease') {
+      const rent = Number(leaseForm.monthlyRent);
+      const deposit = Number(leaseForm.deposit);
+      const payDay = Number(leaseForm.paymentDay);
+      if (!leaseForm.startDate) errs.startDate = 'Start date is required.';
+      if (!leaseForm.endDate) errs.endDate = 'End date is required.';
+      if (leaseForm.endDate <= leaseForm.startDate) {
+        errs.endDate = 'End date must be after start date.';
+      }
+      if (!Number.isFinite(rent) || rent <= 0) errs.monthlyRent = 'Enter a valid monthly rent.';
+      if (!Number.isFinite(deposit) || deposit < 0) errs.deposit = 'Enter a valid deposit.';
+      if (!Number.isInteger(payDay) || payDay < 1 || payDay > 31) {
+        errs.paymentDay = 'Day must be between 1 and 31.';
+      }
+      setContractErrors(errs);
+      if (Object.keys(errs).length > 0) return;
+
+      const lease = await runAction(
+        () =>
+          repo.enterContractWithLease(
+            contractDeal.id,
+            {
+              startDate: leaseForm.startDate,
+              endDate: leaseForm.endDate,
+              monthlyRent: rent,
+              deposit,
+              paymentDay: payDay,
+            },
+            user.uid
+          ),
+        'Lease created; deal moved to Contract & move-in reminder queued'
+      );
+      if (lease) setContractDeal(null);
+    } else {
+      const price = Number(saleForm.salePrice);
+      if (saleForm.referenceNo.trim().length < 2) {
+        errs.referenceNo = 'Sale contract reference number is required.';
+      }
+      if (!saleForm.signedDate) errs.signedDate = 'Signed date is required.';
+      if (!Number.isFinite(price) || price <= 0) errs.salePrice = 'Enter a valid sale price.';
+      setContractErrors(errs);
+      if (Object.keys(errs).length > 0) return;
+
+      const res = await runAction(
+        () =>
+          repo.enterContractWithSale(
+            contractDeal.id,
+            {
+              referenceNo: saleForm.referenceNo.trim(),
+              signedDate: saleForm.signedDate,
+              salePrice: price,
+              paymentTerms: saleForm.paymentTerms.trim() || undefined,
+              notes: saleForm.notes.trim() || undefined,
+            },
+            user.uid
+          ),
+        'Sale record saved; deal moved to Contract & move-in reminder queued'
+      );
+      if (res !== null) setContractDeal(null);
+    }
+  };
+
+  const handleSubmitHandover = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!handoverDeal) return;
+    if (!handoverDate) {
+      setHandoverError('Select a move-in or turnover date.');
+      return;
+    }
+    await runAction(
+      () => repo.completeHandover(handoverDeal.id, handoverDate, user.uid),
+      `Handover complete; ${resolveUnitCode(handoverDeal.unitId)} marked ${
+        handoverDeal.type === 'lease' ? 'leased' : 'sold'
+      }`
     );
-    if (lease) setClosingLeaseDeal(null);
+    setHandoverDeal(null);
   };
 
   const handleSubmitLostReason = async (e: React.FormEvent) => {
@@ -436,30 +550,32 @@ export function PropertyPipelinePage() {
         repo.moveDealStage(lostTargetDeal.id, 'Lost', user.uid, {
           lostReason: lostReasonText.trim(),
         }),
-      lostTargetDeal.stage === 'Reserved'
+      isDealHoldingReservation(lostTargetDeal)
         ? `Deal marked Lost and reservation on ${resolveUnitCode(lostTargetDeal.unitId)} released`
         : 'Deal marked Lost'
     );
     setLostTargetDeal(null);
   };
 
-  if (loading) return <LoadingState label="Loading property pipeline…" />;
+  if (loading) return <LoadingState label="Loading leasing & sales pipeline…" />;
   if (error || !data) return <ErrorState message={error ?? 'Unable to load deals.'} onRetry={reload} />;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Property Pipeline</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Leasing &amp; Sales Pipeline
+          </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Drag cards across stages. Reservations, lease closings, and lost reasons are enforced automatically.
+            Inquiry to Handover. Offer/Docs reserves the unit, Contract requires a lease or sale record, and Handover requires a turnover date.
           </p>
         </div>
         {canEdit && (
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600 whitespace-nowrap shrink-0"
+            className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600"
           >
             <Plus className="h-4 w-4" />
             New deal
@@ -475,7 +591,7 @@ export function PropertyPipelinePage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by contact, unit code, or source…"
+            placeholder="Search by contact, unit code, source, or ref…"
             className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm"
           />
         </div>
@@ -486,7 +602,7 @@ export function PropertyPipelinePage() {
             className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 sm:w-auto"
             aria-label="Filter by deal type"
           >
-            <option value="all">Lease & Sale</option>
+            <option value="all">Lease &amp; Sale</option>
             <option value="lease">Lease</option>
             <option value="sale">Sale</option>
           </select>
@@ -560,7 +676,7 @@ export function PropertyPipelinePage() {
         subtitle={
           form?.id
             ? `Linked to ${resolveUnitCode(form.unitId)} · ${resolveContactName(form.contactId)}`
-            : 'Track an inquiry, viewing, negotiation, or reservation.'
+            : 'Track an inquiry, viewing, offer/docs reservation, contract, or handover.'
         }
         size="xl"
       >
@@ -575,7 +691,7 @@ export function PropertyPipelinePage() {
                     onChange={(e) => setForm({ ...form, contactId: e.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
-                    {data.contacts.map((c) => (
+                    {selectableContacts.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
@@ -650,6 +766,22 @@ export function PropertyPipelinePage() {
                   )}
                 </div>
                 <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Commission (PHP · one-off KPI)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={form.commissionAmount}
+                    onChange={(e) => setForm({ ...form, commissionAmount: e.target.value })}
+                    placeholder="Optional"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                  />
+                  {formErrors.commissionAmount && (
+                    <p className="mt-1 text-xs text-rose-600">{formErrors.commissionAmount}</p>
+                  )}
+                </div>
+                <div>
                   <label className="block text-xs font-medium text-slate-700">Assigned agent</label>
                   <select
                     value={form.agentId}
@@ -664,16 +796,6 @@ export function PropertyPipelinePage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Source</label>
-                  <input
-                    type="text"
-                    value={form.source}
-                    onChange={(e) => setForm({ ...form, source: e.target.value })}
-                    placeholder="Property Portal, Referral, Walk-in"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
                   <label className="block text-xs font-medium text-slate-700">Next follow-up</label>
                   <input
                     type="date"
@@ -684,6 +806,16 @@ export function PropertyPipelinePage() {
                   {formErrors.nextFollowUp && (
                     <p className="mt-1 text-xs text-rose-600">{formErrors.nextFollowUp}</p>
                   )}
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">Source</label>
+                  <input
+                    type="text"
+                    value={form.source}
+                    onChange={(e) => setForm({ ...form, source: e.target.value })}
+                    placeholder="Property Portal, Referral, Instagram DM, Walk-in"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  />
                 </div>
                 {form.stage === 'Lost' && (
                   <div className="sm:col-span-2">
@@ -701,6 +833,30 @@ export function PropertyPipelinePage() {
                   </div>
                 )}
               </div>
+
+              {selectedDealForTimeline &&
+                (selectedDealForTimeline.saleRecord ||
+                  selectedDealForTimeline.contractLeaseId ||
+                  selectedDealForTimeline.handoverDate) && (
+                  <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                    <p className="font-semibold text-slate-900">Contract &amp; Turnover Record</p>
+                    <div className="mt-1 space-y-0.5">
+                      {selectedDealForTimeline.contractLeaseId && (
+                        <p>Lease ID: {selectedDealForTimeline.contractLeaseId}</p>
+                      )}
+                      {selectedDealForTimeline.saleRecord && (
+                        <p>
+                          Sale Ref: {selectedDealForTimeline.saleRecord.referenceNo} · Signed{' '}
+                          {formatDate(selectedDealForTimeline.saleRecord.signedDate)} ·{' '}
+                          {formatPHP(selectedDealForTimeline.saleRecord.salePrice)}
+                        </p>
+                      )}
+                      {selectedDealForTimeline.handoverDate && (
+                        <p>Handover Date: {formatDate(selectedDealForTimeline.handoverDate)}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
 
               <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
                 <button
@@ -735,94 +891,165 @@ export function PropertyPipelinePage() {
         )}
       </Modal>
 
-      {/* Rule 2: Close Lease Deal Modal */}
+      {/* Contract Modal: Lease Agreement or Sale Record */}
       <Modal
-        open={Boolean(closingLeaseDeal)}
-        onClose={() => setClosingLeaseDeal(null)}
-        title="Finalize lease agreement"
+        open={Boolean(contractDeal)}
+        onClose={() => setContractDeal(null)}
+        title={
+          contractDeal?.type === 'sale'
+            ? 'Record sale contract'
+            : 'Record lease agreement'
+        }
         subtitle={
-          closingLeaseDeal
-            ? `Closing this deal creates an active lease for ${resolveContactName(
-                closingLeaseDeal.contactId
-              )} and sets ${resolveUnitCode(closingLeaseDeal.unitId)} to leased.`
+          contractDeal
+            ? contractDeal.type === 'sale'
+              ? `A signed sale record is required before moving ${resolveUnitCode(
+                  contractDeal.unitId
+                )} to Contract.`
+              : `A lease record is required before moving ${resolveUnitCode(
+                  contractDeal.unitId
+                )} to Contract. A move-in bundle reminder will be queued automatically.`
             : undefined
         }
         size="md"
       >
-        <form onSubmit={handleSubmitLeaseClose} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Start date</label>
-              <input
-                type="date"
-                value={leaseForm.startDate}
-                onChange={(e) => setLeaseForm({ ...leaseForm, startDate: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-              />
-              {leaseErrors.startDate && (
-                <p className="mt-1 text-xs text-rose-600">{leaseErrors.startDate}</p>
-              )}
+        <form onSubmit={handleSubmitContract} className="space-y-4">
+          {contractDeal?.type === 'lease' ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Start date</label>
+                <input
+                  type="date"
+                  value={leaseForm.startDate}
+                  onChange={(e) => setLeaseForm({ ...leaseForm, startDate: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+                {contractErrors.startDate && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.startDate}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">End date</label>
+                <input
+                  type="date"
+                  value={leaseForm.endDate}
+                  onChange={(e) => setLeaseForm({ ...leaseForm, endDate: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+                {contractErrors.endDate && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.endDate}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Monthly rent (PHP)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={leaseForm.monthlyRent}
+                  onChange={(e) => setLeaseForm({ ...leaseForm, monthlyRent: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+                {contractErrors.monthlyRent && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.monthlyRent}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Security deposit (PHP)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={leaseForm.deposit}
+                  onChange={(e) => setLeaseForm({ ...leaseForm, deposit: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+                {contractErrors.deposit && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.deposit}</p>
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Monthly payment due day (1–31)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="31"
+                  value={leaseForm.paymentDay}
+                  onChange={(e) => setLeaseForm({ ...leaseForm, paymentDay: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm tabular-nums"
+                />
+                {contractErrors.paymentDay && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.paymentDay}</p>
+                )}
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">End date</label>
-              <input
-                type="date"
-                value={leaseForm.endDate}
-                onChange={(e) => setLeaseForm({ ...leaseForm, endDate: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-              />
-              {leaseErrors.endDate && (
-                <p className="mt-1 text-xs text-rose-600">{leaseErrors.endDate}</p>
-              )}
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Contract reference no.</label>
+                <input
+                  type="text"
+                  value={saleForm.referenceNo}
+                  onChange={(e) => setSaleForm({ ...saleForm, referenceNo: e.target.value })}
+                  placeholder="CTS-2026-0412"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+                {contractErrors.referenceNo && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.referenceNo}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Signed date</label>
+                <input
+                  type="date"
+                  value={saleForm.signedDate}
+                  onChange={(e) => setSaleForm({ ...saleForm, signedDate: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+                {contractErrors.signedDate && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.signedDate}</p>
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">Agreed sale price (PHP)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={saleForm.salePrice}
+                  onChange={(e) => setSaleForm({ ...saleForm, salePrice: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+                {contractErrors.salePrice && (
+                  <p className="mt-1 text-xs text-rose-600">{contractErrors.salePrice}</p>
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">Payment terms</label>
+                <input
+                  type="text"
+                  value={saleForm.paymentTerms}
+                  onChange={(e) => setSaleForm({ ...saleForm, paymentTerms: e.target.value })}
+                  placeholder="20% DP, 80% bank financing"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">Notes</label>
+                <textarea
+                  rows={2}
+                  value={saleForm.notes}
+                  onChange={(e) => setSaleForm({ ...saleForm, notes: e.target.value })}
+                  placeholder="Deed of Absolute Sale target date or escrow details…"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Monthly rent (PHP)</label>
-              <input
-                type="number"
-                min="1"
-                value={leaseForm.monthlyRent}
-                onChange={(e) => setLeaseForm({ ...leaseForm, monthlyRent: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
-              />
-              {leaseErrors.monthlyRent && (
-                <p className="mt-1 text-xs text-rose-600">{leaseErrors.monthlyRent}</p>
-              )}
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Security deposit (PHP)</label>
-              <input
-                type="number"
-                min="0"
-                value={leaseForm.deposit}
-                onChange={(e) => setLeaseForm({ ...leaseForm, deposit: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
-              />
-              {leaseErrors.deposit && (
-                <p className="mt-1 text-xs text-rose-600">{leaseErrors.deposit}</p>
-              )}
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">
-                Monthly payment due day (1–31)
-              </label>
-              <input
-                type="number"
-                min="1"
-                max="31"
-                value={leaseForm.paymentDay}
-                onChange={(e) => setLeaseForm({ ...leaseForm, paymentDay: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm tabular-nums"
-              />
-              {leaseErrors.paymentDay && (
-                <p className="mt-1 text-xs text-rose-600">{leaseErrors.paymentDay}</p>
-              )}
-            </div>
-          </div>
+          )}
 
           <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
             <button
               type="button"
-              onClick={() => setClosingLeaseDeal(null)}
+              onClick={() => setContractDeal(null)}
               className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Cancel
@@ -831,19 +1058,70 @@ export function PropertyPipelinePage() {
               type="submit"
               className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600"
             >
-              Save lease & close deal
+              Save &amp; move to Contract
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Rule 3: Lost Reason Modal */}
+      {/* Handover Date Modal */}
+      <Modal
+        open={Boolean(handoverDeal)}
+        onClose={() => setHandoverDeal(null)}
+        title="Complete Handover"
+        subtitle={
+          handoverDeal
+            ? `Record the ${
+                handoverDeal.type === 'lease' ? 'move-in' : 'turnover'
+              } date for ${resolveUnitCode(handoverDeal.unitId)}. Unit status will be set to ${
+                handoverDeal.type === 'lease' ? 'leased' : 'sold'
+              }.`
+            : undefined
+        }
+        size="md"
+      >
+        <form onSubmit={handleSubmitHandover} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              {handoverDeal?.type === 'lease' ? 'Move-in date' : 'Turnover date'}
+            </label>
+            <input
+              type="date"
+              value={handoverDate}
+              onChange={(e) => {
+                setHandoverDate(e.target.value);
+                setHandoverError('');
+              }}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              autoFocus
+            />
+            {handoverError && <p className="mt-1 text-xs text-rose-600">{handoverError}</p>}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              onClick={() => setHandoverDeal(null)}
+              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600"
+            >
+              Confirm Handover
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Lost Reason Modal */}
       <Modal
         open={Boolean(lostTargetDeal)}
         onClose={() => setLostTargetDeal(null)}
         title="Mark deal as Lost"
         subtitle={
-          lostTargetDeal?.stage === 'Reserved'
+          lostTargetDeal && isDealHoldingReservation(lostTargetDeal)
             ? `A reason is required. The reservation on ${resolveUnitCode(
                 lostTargetDeal.unitId
               )} will be released immediately.`

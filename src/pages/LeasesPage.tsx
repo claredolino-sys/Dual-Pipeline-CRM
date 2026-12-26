@@ -187,16 +187,24 @@ export function LeasesPage() {
             {data.leases.length} lease records · {expiringLeases.length} expiring within 60 days
           </p>
         </div>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600 whitespace-nowrap shrink-0"
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/reminders"
+            className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            <Plus className="h-4 w-4" />
-            Add lease
-          </button>
-        )}
+            View renewal reminders
+          </Link>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600"
+            >
+              <Plus className="h-4 w-4" />
+              Add lease
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Rule 5: Expiring lease alert panel */}

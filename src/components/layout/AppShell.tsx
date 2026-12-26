@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
+  Bell,
   Building2,
   ClipboardList,
   Database,
@@ -11,6 +12,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Receipt,
   RotateCcw,
   Users,
   X,
@@ -33,22 +35,26 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', module: 'dashboard', icon: LayoutDashboard },
-  { to: '/property-pipeline', label: 'Property Pipeline', module: 'property_pipeline', icon: Kanban },
-  { to: '/service-pipeline', label: 'Service Pipeline', module: 'service_pipeline', icon: ClipboardList },
+  { to: '/property-pipeline', label: 'Leasing & Sales', module: 'property_pipeline', icon: Kanban },
+  { to: '/service-pipeline', label: 'Service & Move-In', module: 'service_pipeline', icon: ClipboardList },
   { to: '/units', label: 'Units', module: 'units', icon: Building2 },
   { to: '/contacts', label: 'Contacts', module: 'contacts', icon: Users },
   { to: '/leases', label: 'Leases', module: 'leases', icon: FileText },
+  { to: '/reminders', label: 'Reminders', module: 'reminders', icon: Bell },
+  { to: '/owner-statements', label: 'Owner Statements', module: 'owner_statements', icon: Receipt },
   { to: '/audit-trail', label: 'Audit Trail', module: 'audit_trail', icon: History },
 ];
 
 const ROUTE_TITLES: Array<{ match: (path: string) => boolean; title: string }> = [
   { match: (p) => p === '/', title: 'Dashboard' },
-  { match: (p) => p.startsWith('/property-pipeline'), title: 'Property Pipeline' },
-  { match: (p) => p.startsWith('/service-pipeline'), title: 'Service Pipeline' },
+  { match: (p) => p.startsWith('/property-pipeline'), title: 'Leasing & Sales' },
+  { match: (p) => p.startsWith('/service-pipeline'), title: 'Service & Move-In' },
   { match: (p) => p.startsWith('/units/'), title: 'Unit Detail' },
   { match: (p) => p.startsWith('/units'), title: 'Units' },
   { match: (p) => p.startsWith('/contacts'), title: 'Contacts' },
   { match: (p) => p.startsWith('/leases'), title: 'Leases' },
+  { match: (p) => p.startsWith('/reminders'), title: 'Reminders' },
+  { match: (p) => p.startsWith('/owner-statements'), title: 'Owner Statements' },
   { match: (p) => p.startsWith('/audit-trail'), title: 'Audit Trail' },
 ];
 
@@ -80,7 +86,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     notify({
       kind: 'info',
       title: 'Demo dataset restored',
-      description: '25 contacts, 15 units, 20 deals, 8 leases, and 12 job orders reset to defaults.',
+      description: 'Contacts, units, deals, leases, job orders, and reminders reset to defaults.',
     });
   };
 
@@ -218,15 +224,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 text-slate-900 print:bg-white">
       {/* Desktop sidebar */}
-      <aside className="hidden w-60 shrink-0 lg:sticky lg:top-0 lg:block lg:h-screen">
+      <aside className="hidden w-60 shrink-0 lg:sticky lg:top-0 lg:block lg:h-screen print:hidden">
         {sidebarContent}
       </aside>
 
       {/* Mobile drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div className="fixed inset-0 z-40 flex lg:hidden print:hidden">
           <div
             className="fixed inset-0 bg-slate-900/40"
             onClick={() => setMobileOpen(false)}
@@ -238,7 +244,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main viewport */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:gap-4 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:gap-4 sm:px-6 lg:px-8 print:hidden">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
@@ -276,7 +282,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+        <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8 print:max-w-none print:p-0">
           {children}
         </main>
       </div>

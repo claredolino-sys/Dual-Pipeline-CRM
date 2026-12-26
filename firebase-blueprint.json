@@ -17,15 +17,27 @@
     },
     "Contact": {
       "title": "Contact",
-      "description": "Property owners, tenants, buyers, and leads.",
+      "description": "Multi-role contacts: unit owners, tenants, buyers, leads, and vendor/crew.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
         "phone": { "type": "string", "minLength": 7, "maxLength": 40 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
-        "types": { "type": "array", "description": "Up to 4 contact roles (owner, tenant, buyer, lead)." },
+        "types": { "type": "array", "description": "Up to 5 contact roles (owner, tenant, buyer, lead, vendor)." },
         "notes": { "type": "string", "maxLength": 2000 },
+        "feeType": { "type": "string", "enum": ["percentage", "fixed"] },
+        "feeRate": { "type": "number" },
+        "payoutSchedule": { "type": "string", "enum": ["monthly", "bi-monthly", "quarterly"] },
+        "moveInDate": { "type": "string", "maxLength": 20 },
+        "moveOutDate": { "type": "string", "maxLength": 20 },
+        "paymentStatus": { "type": "string", "enum": ["current", "due", "overdue"] },
+        "preferredChannel": { "type": "string", "enum": ["SMS", "Email", "Messenger", "Instagram DM"] },
+        "trade": { "type": "string", "maxLength": 60 },
+        "availability": { "type": "string", "enum": ["available", "busy", "unavailable"] },
+        "hourlyRate": { "type": "number" },
+        "availableHoursPerWeek": { "type": "number" },
+        "packageRates": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
@@ -55,7 +67,7 @@
     },
     "Deal": {
       "title": "Deal",
-      "description": "Property pipeline opportunity for lease or sale.",
+      "description": "Leasing & Sales pipeline opportunity.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -63,11 +75,16 @@
         "unitId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "agentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "type": { "type": "string", "enum": ["lease", "sale"] },
-        "stage": { "type": "string", "enum": ["Inquiry", "Qualified", "Viewing", "Negotiation", "Reserved", "Closed", "Lost"] },
+        "stage": { "type": "string", "enum": ["Inquiry", "Viewing", "Offer/Docs", "Contract", "Handover", "Lost"] },
         "value": { "type": "number" },
+        "commissionAmount": { "type": "number" },
         "source": { "type": "string", "maxLength": 80 },
         "nextFollowUp": { "type": "string", "maxLength": 20 },
         "lostReason": { "type": "string", "maxLength": 500 },
+        "contractLeaseId": { "type": "string", "maxLength": 128 },
+        "contractSignedAt": { "type": "string", "maxLength": 40 },
+        "saleRecord": { "type": "object" },
+        "handoverDate": { "type": "string", "maxLength": 20 },
         "closedAt": { "type": "string", "maxLength": 40 },
         "renewalForLeaseId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "maxLength": 40 },
@@ -89,6 +106,10 @@
         "deposit": { "type": "number" },
         "paymentDay": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "ended", "renewed"] },
+        "renewalOfLeaseId": { "type": "string", "maxLength": 128 },
+        "moveInDate": { "type": "string", "maxLength": 20 },
+        "moveOutDate": { "type": "string", "maxLength": 20 },
+        "endedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
@@ -96,7 +117,7 @@
     },
     "JobOrder": {
       "title": "JobOrder",
-      "description": "Service pipeline ticket for repair, furnishing, or renovation.",
+      "description": "Service & Move-In pipeline ticket with WPITS permit tracking and QC photo sign-off.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -104,17 +125,57 @@
         "requesterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 3, "maxLength": 140 },
         "description": { "type": "string", "maxLength": 2000 },
-        "category": { "type": "string", "enum": ["repair", "furnishing", "renovation"] },
+        "category": { "type": "string", "enum": ["repair", "furnishing", "renovation", "hvac", "pest_control", "movers", "move_in"] },
         "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
-        "stage": { "type": "string", "enum": ["Requested", "Assessment", "Quoted", "Approved", "In Progress", "Completed", "Billed", "Cancelled"] },
+        "stage": { "type": "string", "enum": ["DM/Quote Request", "Site Check", "Permit/Gate Pass (WPITS)", "Scheduled Crew", "QC Photo Sign-off", "Invoice/Upsell", "Cancelled"] },
         "assignee": { "type": "string", "maxLength": 120 },
+        "crewId": { "type": "string", "maxLength": 128 },
         "estimate": { "type": "number" },
         "actualCost": { "type": "number" },
+        "bookedHours": { "type": "number" },
         "dueDate": { "type": "string", "maxLength": 20 },
+        "visitDate": { "type": "string", "maxLength": 20 },
+        "quoteApproved": { "type": "boolean" },
+        "chargedToOwner": { "type": "boolean" },
+        "revenueType": { "type": "string", "enum": ["recurring", "one_off"] },
+        "permitRequired": { "type": "boolean" },
+        "permitStatus": { "type": "string", "enum": ["not_filed", "filed", "approved", "rejected"] },
+        "permitReferenceNo": { "type": "string", "maxLength": 80 },
+        "permitValidFrom": { "type": "string", "maxLength": 20 },
+        "permitValidTo": { "type": "string", "maxLength": 20 },
+        "permitBuildingNotes": { "type": "string", "maxLength": 1000 },
+        "qcPhotos": { "type": "array" },
+        "qcSignOffBy": { "type": "string", "maxLength": 120 },
+        "qcSignOffDate": { "type": "string", "maxLength": 20 },
+        "invoicedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "unitId", "requesterId", "title", "description", "category", "priority", "stage", "assignee", "estimate", "actualCost", "dueDate"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "In-app renewal and upsell task with message draft (no automated sending).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dedupKey": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["renewal", "pest_control", "ac_cleaning", "move_in_bundle"] },
+        "status": { "type": "string", "enum": ["open", "completed", "snoozed", "dismissed", "cancelled"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "messageDraft": { "type": "string", "maxLength": 1000 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "snoozedUntil": { "type": "string", "maxLength": 20 },
+        "leaseId": { "type": "string", "maxLength": 128 },
+        "dealId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "contactId": { "type": "string", "maxLength": 128 },
+        "assignedAgentId": { "type": "string", "maxLength": 128 },
+        "triggerLabel": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "dedupKey", "type", "status", "title", "messageDraft", "dueDate", "unitId", "createdAt"]
     },
     "Activity": {
       "title": "Activity",
@@ -141,8 +202,8 @@
         "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "actorEmail": { "type": "string", "maxLength": 160 },
         "actorRole": { "type": "string", "enum": ["admin", "agent", "service_coordinator"] },
-        "action": { "type": "string", "enum": ["create", "update", "delete", "stage_change", "status_change", "note_logged", "renewal_created", "lease_ended", "role_switch", "seed", "auth"] },
-        "entityType": { "type": "string", "enum": ["contact", "unit", "deal", "lease", "jobOrder", "activity", "user", "system"] },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "stage_change", "status_change", "note_logged", "renewal_created", "lease_ended", "reminder_action", "statement_exported", "role_switch", "seed", "auth"] },
+        "entityType": { "type": "string", "enum": ["contact", "unit", "deal", "lease", "jobOrder", "reminder", "activity", "user", "system"] },
         "entityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "entityLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
         "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
@@ -153,37 +214,14 @@
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Authenticated user profiles storing RBAC roles (never self-editable)."
-    },
-    "/contacts/{contactId}": {
-      "schema": { "$ref": "#/entities/Contact" },
-      "description": "Property CRM contacts directory."
-    },
-    "/units/{unitId}": {
-      "schema": { "$ref": "#/entities/Unit" },
-      "description": "Managed Metro Manila property units."
-    },
-    "/deals/{dealId}": {
-      "schema": { "$ref": "#/entities/Deal" },
-      "description": "Property sales and leasing pipeline records."
-    },
-    "/leases/{leaseId}": {
-      "schema": { "$ref": "#/entities/Lease" },
-      "description": "Active, renewed, and ended lease contracts."
-    },
-    "/jobOrders/{jobOrderId}": {
-      "schema": { "$ref": "#/entities/JobOrder" },
-      "description": "Service maintenance and renovation job orders."
-    },
-    "/activities/{activityId}": {
-      "schema": { "$ref": "#/entities/Activity" },
-      "description": "Timeline entries recording CRM notes and stage changes."
-    },
-    "/auditLogs/{auditLogId}": {
-      "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Admin-readable, append-only audit trail of all user actions across the app."
-    }
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Authenticated user profiles storing RBAC roles (never self-editable)." },
+    "/contacts/{contactId}": { "schema": { "$ref": "#/entities/Contact" }, "description": "Multi-role contacts including owners, tenants, buyers, leads, and vendors." },
+    "/units/{unitId}": { "schema": { "$ref": "#/entities/Unit" }, "description": "Managed Metro Manila property units." },
+    "/deals/{dealId}": { "schema": { "$ref": "#/entities/Deal" }, "description": "Leasing & Sales pipeline records." },
+    "/leases/{leaseId}": { "schema": { "$ref": "#/entities/Lease" }, "description": "Active, renewed, and ended lease contracts." },
+    "/jobOrders/{jobOrderId}": { "schema": { "$ref": "#/entities/JobOrder" }, "description": "Service & Move-In pipeline tickets with WPITS permits and QC sign-offs." },
+    "/reminders/{reminderId}": { "schema": { "$ref": "#/entities/Reminder" }, "description": "In-app renewal and upsell reminders with draft messages." },
+    "/activities/{activityId}": { "schema": { "$ref": "#/entities/Activity" }, "description": "Timeline entries recording CRM notes and stage changes." },
+    "/auditLogs/{auditLogId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin-readable, append-only audit trail of all user actions across the app." }
   }
 }

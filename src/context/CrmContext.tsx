@@ -415,7 +415,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       notify({
         kind: 'success',
         title: 'Sample Metro Manila dataset seeded',
-        description: '25 contacts, 15 units, 20 deals, 8 leases, and 12 job orders saved to Firestore.',
+        description: 'Contacts, units, deals, leases, job orders, and reminders saved to Firestore.',
       });
     } catch (err) {
       notify({

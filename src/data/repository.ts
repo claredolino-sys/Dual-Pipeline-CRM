@@ -12,6 +12,9 @@ import {
   JobOrder,
   JobStage,
   Lease,
+  Reminder,
+  ReminderStatus,
+  SaleRecord,
   TeamMember,
   Unit,
 } from '../types/crm';
@@ -42,7 +45,7 @@ export interface CrmRepository {
   loadAll(): Promise<CrmSnapshot>;
   subscribe(listener: (snapshot: CrmSnapshot) => void): () => void;
 
-  // Contacts
+  // Contacts (Multi-role: Owner, Tenant/Buyer, Lead, Vendor/Crew)
   saveContact(contact: Omit<Contact, 'id'> & { id?: string }, userId: string): Promise<Contact>;
   deleteContact(id: string, userId?: string): Promise<void>;
 
@@ -50,27 +53,41 @@ export interface CrmRepository {
   saveUnit(unit: Omit<Unit, 'id'> & { id?: string }, userId: string): Promise<Unit>;
   deleteUnit(id: string, userId?: string): Promise<void>;
 
-  // Deals (Rules 1, 2, 3, 7)
-  saveDeal(deal: Omit<Deal, 'id' | 'createdAt'> & { id?: string; createdAt?: string }, userId: string): Promise<Deal>;
+  // Leasing & Sales Deals
+  saveDeal(
+    deal: Omit<Deal, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
+    userId: string
+  ): Promise<Deal>;
   moveDealStage(
     dealId: string,
     targetStage: DealStage,
     userId: string,
-    options?: { lostReason?: string }
+    options?: { lostReason?: string; handoverDate?: string }
   ): Promise<void>;
-  closeLeaseDeal(dealId: string, leaseInput: CloseLeaseInput, userId: string): Promise<Lease>;
+  enterContractWithLease(dealId: string, leaseInput: CloseLeaseInput, userId: string): Promise<Lease>;
+  enterContractWithSale(dealId: string, saleRecord: SaleRecord, userId: string): Promise<void>;
+  completeHandover(dealId: string, handoverDate: string, userId: string): Promise<void>;
   deleteDeal(id: string, userId?: string): Promise<void>;
 
-  // Leases (Rules 5, 6, 7)
+  // Leases
   saveLease(lease: Omit<Lease, 'id'> & { id?: string }, userId: string): Promise<Lease>;
   createRenewalFollowUp(leaseId: string, agentId: string, userId: string): Promise<Deal>;
   endLeaseWithoutRenewal(leaseId: string, relist: boolean, userId: string): Promise<void>;
   deleteLease(id: string, userId?: string): Promise<void>;
 
-  // Job Orders (Rules 4, 7)
+  // Service & Move-In Job Orders
   saveJobOrder(order: Omit<JobOrder, 'id'> & { id?: string }, userId: string): Promise<JobOrder>;
   moveJobOrderStage(orderId: string, targetStage: JobStage, userId: string): Promise<void>;
   deleteJobOrder(id: string, userId?: string): Promise<void>;
+
+  // Renewal & Upsell Engine Reminders
+  syncReminders(acIntervalMonths: number, userId: string): Promise<number>;
+  updateReminderStatus(
+    reminderId: string,
+    status: ReminderStatus,
+    userId: string,
+    snoozedUntil?: string
+  ): Promise<Reminder>;
 
   // Activities
   addActivity(

@@ -63,6 +63,14 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
     function isOptionalId(data, key) {
       return !(key in data) || isValidId(data[key]);
     }
@@ -82,15 +90,33 @@ service cloud.firestore {
 
     function isValidContact(data, contactId) {
       return data.keys().hasAll(['id', 'name', 'phone', 'email', 'types', 'notes'])
-        && data.keys().hasOnly(['id', 'name', 'phone', 'email', 'types', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'email', 'types', 'notes',
+          'feeType', 'feeRate', 'payoutSchedule',
+          'moveInDate', 'moveOutDate', 'paymentStatus', 'preferredChannel',
+          'trade', 'availability', 'hourlyRate', 'availableHoursPerWeek', 'packageRates',
+          'createdAt', 'updatedAt'
+        ])
         && data.id is string && data.id == contactId && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 40
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && data.types is list && data.types.size() >= 1 && data.types.size() <= 4
-        && data.types.hasOnly(['owner', 'tenant', 'buyer', 'lead'])
+        && data.types is list && data.types.size() >= 1 && data.types.size() <= 5
+        && data.types.hasOnly(['owner', 'tenant', 'buyer', 'lead', 'vendor'])
         && data.types[0] is string
         && data.notes is string && data.notes.size() <= 2000
+        && (!( 'feeType' in data ) || data.feeType in ['percentage', 'fixed'])
+        && isOptionalNumber(data, 'feeRate', 0, 1000000)
+        && (!( 'payoutSchedule' in data ) || data.payoutSchedule in ['monthly', 'bi-monthly', 'quarterly'])
+        && isOptionalString(data, 'moveInDate', 20)
+        && isOptionalString(data, 'moveOutDate', 20)
+        && (!( 'paymentStatus' in data ) || data.paymentStatus in ['current', 'due', 'overdue'])
+        && (!( 'preferredChannel' in data ) || data.preferredChannel in ['SMS', 'Email', 'Messenger', 'Instagram DM'])
+        && isOptionalString(data, 'trade', 60)
+        && (!( 'availability' in data ) || data.availability in ['available', 'busy', 'unavailable'])
+        && isOptionalNumber(data, 'hourlyRate', 0, 100000)
+        && isOptionalNumber(data, 'availableHoursPerWeek', 0, 168)
+        && isOptionalString(data, 'packageRates', 500)
         && isOptionalString(data, 'createdAt', 40)
         && isOptionalString(data, 'updatedAt', 40);
     }
@@ -116,18 +142,29 @@ service cloud.firestore {
 
     function isValidDeal(data, dealId) {
       return data.keys().hasAll(['id', 'contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'createdAt'])
-        && data.keys().hasOnly(['id', 'contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'lostReason', 'closedAt', 'renewalForLeaseId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'contactId', 'unitId', 'agentId', 'type', 'stage', 'value',
+          'commissionAmount', 'source', 'nextFollowUp', 'lostReason',
+          'contractLeaseId', 'contractSignedAt', 'saleRecord', 'handoverDate',
+          'closedAt', 'renewalForLeaseId', 'createdAt', 'updatedAt'
+        ])
         && data.id is string && data.id == dealId && isValidId(data.id)
         && isValidId(data.contactId)
         && isValidId(data.unitId)
         && isValidId(data.agentId)
         && data.type in ['lease', 'sale']
-        && data.stage in ['Inquiry', 'Qualified', 'Viewing', 'Negotiation', 'Reserved', 'Closed', 'Lost']
+        && data.stage in ['Inquiry', 'Viewing', 'Offer/Docs', 'Contract', 'Handover', 'Lost']
         && data.value is number && data.value > 0 && data.value <= 1000000000
+        && isOptionalNumber(data, 'commissionAmount', 0, 100000000)
         && data.source is string && data.source.size() >= 1 && data.source.size() <= 80
         && data.nextFollowUp is string && data.nextFollowUp.size() >= 8 && data.nextFollowUp.size() <= 20
         && isOptionalString(data, 'lostReason', 500)
         && (data.stage != 'Lost' || (('lostReason' in data) && data.lostReason is string && data.lostReason.size() >= 3))
+        && (data.stage != 'Handover' || (('handoverDate' in data) && data.handoverDate is string && data.handoverDate.size() >= 8))
+        && isOptionalId(data, 'contractLeaseId')
+        && isOptionalString(data, 'contractSignedAt', 40)
+        && (!( 'saleRecord' in data ) || (data.saleRecord is map && data.saleRecord.size() <= 8))
+        && isOptionalString(data, 'handoverDate', 20)
         && isOptionalString(data, 'closedAt', 40)
         && isOptionalId(data, 'renewalForLeaseId')
         && data.createdAt is string && data.createdAt.size() <= 40
@@ -136,7 +173,11 @@ service cloud.firestore {
 
     function isValidLease(data, leaseId) {
       return data.keys().hasAll(['id', 'unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status'])
-        && data.keys().hasOnly(['id', 'unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent',
+          'deposit', 'paymentDay', 'status', 'renewalOfLeaseId',
+          'moveInDate', 'moveOutDate', 'endedAt', 'createdAt', 'updatedAt'
+        ])
         && data.id is string && data.id == leaseId && isValidId(data.id)
         && isValidId(data.unitId)
         && isValidId(data.tenantId)
@@ -146,26 +187,80 @@ service cloud.firestore {
         && data.deposit is number && data.deposit >= 0 && data.deposit <= 50000000
         && data.paymentDay is number && data.paymentDay >= 1 && data.paymentDay <= 31
         && data.status in ['active', 'ended', 'renewed']
+        && isOptionalId(data, 'renewalOfLeaseId')
+        && isOptionalString(data, 'moveInDate', 20)
+        && isOptionalString(data, 'moveOutDate', 20)
+        && isOptionalString(data, 'endedAt', 40)
         && isOptionalString(data, 'createdAt', 40)
         && isOptionalString(data, 'updatedAt', 40);
     }
 
     function isValidJobOrder(data, jobOrderId) {
       return data.keys().hasAll(['id', 'unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate'])
-        && data.keys().hasOnly(['id', 'unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'unitId', 'requesterId', 'title', 'description', 'category',
+          'priority', 'stage', 'assignee', 'crewId', 'estimate', 'actualCost',
+          'bookedHours', 'dueDate', 'visitDate', 'quoteApproved',
+          'chargedToOwner', 'revenueType',
+          'permitRequired', 'permitStatus', 'permitReferenceNo',
+          'permitValidFrom', 'permitValidTo', 'permitBuildingNotes',
+          'qcPhotos', 'qcSignOffBy', 'qcSignOffDate', 'invoicedAt',
+          'createdAt', 'updatedAt'
+        ])
         && data.id is string && data.id == jobOrderId && isValidId(data.id)
         && isValidId(data.unitId)
         && isValidId(data.requesterId)
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
         && data.description is string && data.description.size() <= 2000
-        && data.category in ['repair', 'furnishing', 'renovation']
+        && data.category in ['repair', 'furnishing', 'renovation', 'hvac', 'pest_control', 'movers', 'move_in']
         && data.priority in ['low', 'medium', 'high', 'urgent']
-        && data.stage in ['Requested', 'Assessment', 'Quoted', 'Approved', 'In Progress', 'Completed', 'Billed', 'Cancelled']
+        && data.stage in ['DM/Quote Request', 'Site Check', 'Permit/Gate Pass (WPITS)', 'Scheduled Crew', 'QC Photo Sign-off', 'Invoice/Upsell', 'Cancelled']
         && data.assignee is string && data.assignee.size() <= 120
+        && isOptionalId(data, 'crewId')
         && data.estimate is number && data.estimate >= 0 && data.estimate <= 100000000
         && data.actualCost is number && data.actualCost >= 0 && data.actualCost <= 100000000
+        && isOptionalNumber(data, 'bookedHours', 0, 5000)
         && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && isOptionalString(data, 'visitDate', 20)
+        && isOptionalBool(data, 'quoteApproved')
+        && isOptionalBool(data, 'chargedToOwner')
+        && (!( 'revenueType' in data ) || data.revenueType in ['recurring', 'one_off'])
+        && isOptionalBool(data, 'permitRequired')
+        && (!( 'permitStatus' in data ) || data.permitStatus in ['not_filed', 'filed', 'approved', 'rejected'])
+        && isOptionalString(data, 'permitReferenceNo', 80)
+        && isOptionalString(data, 'permitValidFrom', 20)
+        && isOptionalString(data, 'permitValidTo', 20)
+        && isOptionalString(data, 'permitBuildingNotes', 1000)
+        && (!( 'qcPhotos' in data ) || (data.qcPhotos is list && data.qcPhotos.size() <= 12))
+        && isOptionalString(data, 'qcSignOffBy', 120)
+        && isOptionalString(data, 'qcSignOffDate', 20)
+        && isOptionalString(data, 'invoicedAt', 40)
         && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidReminder(data, reminderId) {
+      return data.keys().hasAll(['id', 'dedupKey', 'type', 'status', 'title', 'messageDraft', 'dueDate', 'unitId', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'dedupKey', 'type', 'status', 'title', 'messageDraft',
+          'dueDate', 'snoozedUntil', 'leaseId', 'dealId', 'unitId',
+          'contactId', 'assignedAgentId', 'triggerLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == reminderId && isValidId(data.id)
+        && data.dedupKey is string && data.dedupKey.size() >= 3 && data.dedupKey.size() <= 200
+        && data.type in ['renewal', 'pest_control', 'ac_cleaning', 'move_in_bundle']
+        && data.status in ['open', 'completed', 'snoozed', 'dismissed', 'cancelled']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.messageDraft is string && data.messageDraft.size() <= 1000
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && isOptionalString(data, 'snoozedUntil', 20)
+        && isOptionalId(data, 'leaseId')
+        && isOptionalId(data, 'dealId')
+        && isValidId(data.unitId)
+        && isOptionalId(data, 'contactId')
+        && isOptionalId(data, 'assignedAgentId')
+        && isOptionalString(data, 'triggerLabel', 80)
+        && data.createdAt is string && data.createdAt.size() <= 40
         && isOptionalString(data, 'updatedAt', 40);
     }
 
@@ -189,8 +284,8 @@ service cloud.firestore {
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
         && isOptionalString(data, 'actorEmail', 160)
         && data.actorRole in ['admin', 'agent', 'service_coordinator']
-        && data.action in ['create', 'update', 'delete', 'stage_change', 'status_change', 'note_logged', 'renewal_created', 'lease_ended', 'role_switch', 'seed', 'auth']
-        && data.entityType in ['contact', 'unit', 'deal', 'lease', 'jobOrder', 'activity', 'user', 'system']
+        && data.action in ['create', 'update', 'delete', 'stage_change', 'status_change', 'note_logged', 'renewal_created', 'lease_ended', 'reminder_action', 'statement_exported', 'role_switch', 'seed', 'auth']
+        && data.entityType in ['contact', 'unit', 'deal', 'lease', 'jobOrder', 'reminder', 'activity', 'user', 'system']
         && isValidId(data.entityId)
         && data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
@@ -198,11 +293,23 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() <= 40;
     }
 
-    function isJobTransitionAllowed(prevStage, nextStage) {
-      return !(
-        prevStage in ['Requested', 'Assessment', 'Quoted', 'Cancelled'] &&
-        nextStage in ['In Progress', 'Completed', 'Billed']
-      );
+    function isJobTransitionAllowed(data) {
+      return !(data.stage in ['Scheduled Crew', 'QC Photo Sign-off', 'Invoice/Upsell'])
+        || (
+          ('quoteApproved' in data && data.quoteApproved == true)
+          && (
+            !('permitRequired' in data && data.permitRequired == true)
+            || ('permitStatus' in data && data.permitStatus == 'approved')
+          )
+          && (
+            data.stage != 'Invoice/Upsell'
+            || (
+              'qcPhotos' in data && data.qcPhotos is list && data.qcPhotos.size() >= 1
+              && 'qcSignOffBy' in data && data.qcSignOffBy is string && data.qcSignOffBy.size() >= 2
+              && 'qcSignOffDate' in data && data.qcSignOffDate is string && data.qcSignOffDate.size() >= 8
+            )
+          )
+        );
     }
 
     // ---------- /users (PII isolated; users cannot change their own role) ----------
@@ -233,18 +340,17 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // ---------- /contacts (Admin & Agent only) ----------
+    // ---------- /contacts (Admin & Agent write; Service Coord can read vendors/all? Restrict PII to Admin & Agent, allow Service Coord read only for vendor contacts via filtered queries) ----------
     match /contacts/{contactId} {
-      allow get: if isValidId(contactId) && (isAdmin() || isAgent());
-      allow list: if isAdmin() || isAgent();
+      allow get: if isValidId(contactId) && (isAdmin() || isAgent() || (isServiceCoordinator() && 'vendor' in existing().types));
+      allow list: if isAdmin() || isAgent() || (isServiceCoordinator() && existing().types.hasAny(['vendor']));
       allow create: if isValidId(contactId)
         && (isAdmin() || isAgent())
         && isValidContact(incoming(), contactId);
       allow update: if isValidId(contactId)
         && isValidContact(incoming(), contactId)
         && (isAdmin() || isAgent())
-        && incoming().id == existing().id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'types', 'notes', 'updatedAt']);
+        && incoming().id == existing().id;
       allow delete: if isValidId(contactId) && (isAdmin() || isAgent());
     }
 
@@ -259,7 +365,7 @@ service cloud.firestore {
         && isValidUnit(incoming(), unitId)
         && incoming().id == existing().id
         && (
-          ((isAdmin() || isAgent()) && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'building', 'city', 'type', 'sizeSqm', 'furnishing', 'ownerId', 'ownerName', 'listingType', 'price', 'status', 'updatedAt'])) ||
+          (isAdmin() || isAgent()) ||
           (isServiceCoordinator() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
       allow delete: if isValidId(unitId) && (isAdmin() || isAgent());
@@ -276,8 +382,7 @@ service cloud.firestore {
         && isValidDeal(incoming(), dealId)
         && (isAdmin() || isAgent())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['contactId', 'unitId', 'agentId', 'type', 'stage', 'value', 'source', 'nextFollowUp', 'lostReason', 'closedAt', 'renewalForLeaseId', 'updatedAt']);
+        && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(dealId) && (isAdmin() || isAgent());
     }
 
@@ -291,26 +396,39 @@ service cloud.firestore {
       allow update: if isValidId(leaseId)
         && isValidLease(incoming(), leaseId)
         && (isAdmin() || isAgent())
-        && incoming().id == existing().id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'tenantId', 'startDate', 'endDate', 'monthlyRent', 'deposit', 'paymentDay', 'status', 'updatedAt']);
+        && incoming().id == existing().id;
       allow delete: if isValidId(leaseId) && (isAdmin() || isAgent());
     }
 
-    // ---------- /jobOrders (Admin & Service Coordinator; Rule 4 enforced) ----------
+    // ---------- /jobOrders (Admin & Service Coordinator; Permit + QC gates enforced) ----------
     match /jobOrders/{jobOrderId} {
       allow get: if isValidId(jobOrderId) && isWorkspaceMember();
       allow list: if isWorkspaceMember();
       allow create: if isValidId(jobOrderId)
         && (isAdmin() || isServiceCoordinator())
         && isValidJobOrder(incoming(), jobOrderId)
-        && incoming().stage in ['Requested', 'Assessment', 'Quoted', 'Approved', 'Cancelled'];
+        && isJobTransitionAllowed(incoming());
       allow update: if isValidId(jobOrderId)
         && isValidJobOrder(incoming(), jobOrderId)
         && (isAdmin() || isServiceCoordinator())
         && incoming().id == existing().id
-        && isJobTransitionAllowed(existing().stage, incoming().stage)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'requesterId', 'title', 'description', 'category', 'priority', 'stage', 'assignee', 'estimate', 'actualCost', 'dueDate', 'updatedAt']);
+        && isJobTransitionAllowed(incoming());
       allow delete: if isValidId(jobOrderId) && (isAdmin() || isServiceCoordinator());
+    }
+
+    // ---------- /reminders (Renewal & upsell tasks; all workspace members can read/manage status) ----------
+    match /reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isWorkspaceMember();
+      allow list: if isWorkspaceMember();
+      allow create: if isValidId(reminderId)
+        && isWorkspaceMember()
+        && isValidReminder(incoming(), reminderId);
+      allow update: if isValidId(reminderId)
+        && isWorkspaceMember()
+        && isValidReminder(incoming(), reminderId)
+        && incoming().id == existing().id
+        && incoming().dedupKey == existing().dedupKey;
+      allow delete: if isValidId(reminderId) && isAdmin();
     }
 
     // ---------- /activities (Append-only timeline log) ----------

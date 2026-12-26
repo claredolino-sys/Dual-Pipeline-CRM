@@ -10,27 +10,78 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { GripVertical, Plus, Search } from 'lucide-react';
+import { GripVertical, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { ActivityTimeline } from '../components/ActivityTimeline';
 import { Modal } from '../components/ui/Modal';
 import { ErrorState, LoadingState } from '../components/ui/StateViews';
-import { priorityColor } from '../components/ui/StatusText';
+import { permitStatusColor, permitStatusLabel, priorityColor } from '../components/ui/StatusText';
 import { useCrm } from '../context/CrmContext';
+import {
+  isOpenBlocker,
+  isSafeImageUrl,
+  JOB_CLOSED_STAGES,
+  requiresQcSignOffModal,
+  requiresScheduleModal,
+} from '../data/businessRules';
 import {
   canManageJobOrders,
   JobCategory,
   JobOrder,
   JobPriority,
   JobStage,
+  PermitStatus,
+  QcPhoto,
+  RevenueType,
   SERVICE_STAGES,
 } from '../types/crm';
 import {
   addDaysISO,
+  createId,
   formatDate,
   formatPHP,
   formatPHPCompact,
   isOverdue,
 } from '../utils/format';
+
+const JOB_CATEGORIES: { value: JobCategory; label: string }[] = [
+  { value: 'hvac', label: 'HVAC / AC' },
+  { value: 'pest_control', label: 'Pest Control' },
+  { value: 'movers', label: 'Movers' },
+  { value: 'move_in', label: 'Move-In Bundle' },
+  { value: 'repair', label: 'Repair' },
+  { value: 'furnishing', label: 'Furnishing' },
+  { value: 'renovation', label: 'Renovation' },
+];
+
+function categoryLabel(cat: JobCategory): string {
+  return JOB_CATEGORIES.find((c) => c.value === cat)?.label ?? cat;
+}
+
+async function resizeImageToDataUrl(file: File, maxWidth = 640, quality = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Selected file is not a valid image.'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas compression unavailable.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function JobCard({
   job,
@@ -52,11 +103,10 @@ function JobCard({
     disabled: !canEdit || isOverlay,
   });
 
-  const overdue =
-    job.stage !== 'Completed' &&
-    job.stage !== 'Billed' &&
-    job.stage !== 'Cancelled' &&
-    isOverdue(job.dueDate);
+  const isClosed = JOB_CLOSED_STAGES.includes(job.stage);
+  const overdue = !isClosed && isOverdue(job.dueDate);
+  const permitBlocked = !isClosed && Boolean(job.permitRequired && job.permitStatus !== 'approved');
+  const qcCount = job.qcPhotos?.length ?? 0;
 
   const style = transform
     ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
@@ -66,9 +116,11 @@ function JobCard({
     <div
       ref={isOverlay ? undefined : setNodeRef}
       style={style}
-      className={`rounded-md border border-slate-200 bg-white p-3 transition-shadow ${
-        isDragging ? 'opacity-40' : 'hover:border-slate-300'
-      } ${isOverlay ? 'shadow-lg ring-1 ring-teal-600/30' : ''}`}
+      className={`rounded-md border bg-white p-3 transition-shadow ${
+        permitBlocked || overdue ? 'border-amber-300' : 'border-slate-200'
+      } ${isDragging ? 'opacity-40' : 'hover:border-slate-300'} ${
+        isOverlay ? 'shadow-lg ring-1 ring-teal-600/30' : ''
+      }`}
     >
       <div className="flex items-start justify-between gap-2">
         <button type="button" onClick={() => onSelect(job)} className="min-w-0 flex-1 text-left">
@@ -89,13 +141,37 @@ function JobCard({
       </div>
 
       <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-        <span className="capitalize text-slate-500">
-          {job.category} · <span className={priorityColor(job.priority)}>{job.priority}</span>
+        <span className="truncate text-slate-500">
+          {categoryLabel(job.category)} · <span className={priorityColor(job.priority)}>{job.priority}</span>
         </span>
         <span className="font-mono font-medium text-slate-900 tabular-nums">
           {formatPHPCompact(job.actualCost > 0 ? job.actualCost : job.estimate)}
         </span>
       </div>
+
+      {(job.permitRequired || qcCount > 0 || job.chargedToOwner) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]">
+          {job.permitRequired && (
+            <span className={permitStatusColor(job.permitStatus)}>
+              WPITS: {permitStatusLabel(job.permitStatus)}
+            </span>
+          )}
+          {qcCount > 0 && (
+            <>
+              {job.permitRequired && <span className="text-slate-300">·</span>}
+              <span className="text-teal-700">
+                {qcCount} QC {qcCount === 1 ? 'photo' : 'photos'}
+              </span>
+            </>
+          )}
+          {job.chargedToOwner && (
+            <>
+              {(job.permitRequired || qcCount > 0) && <span className="text-slate-300">·</span>}
+              <span className="text-slate-500">Owner-billed</span>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px]">
         <span className="truncate text-slate-500">{job.assignee || 'Unassigned'}</span>
@@ -168,25 +244,49 @@ interface JobFormState {
   priority: JobPriority;
   stage: JobStage;
   assignee: string;
+  crewId: string;
   estimate: string;
   actualCost: string;
+  bookedHours: string;
   dueDate: string;
+  visitDate: string;
+  quoteApproved: boolean;
+  chargedToOwner: boolean;
+  revenueType: RevenueType;
+  permitRequired: boolean;
+  permitStatus: PermitStatus;
+  permitReferenceNo: string;
+  permitValidFrom: string;
+  permitValidTo: string;
+  permitBuildingNotes: string;
+  qcPhotos: QcPhoto[];
+  qcSignOffBy: string;
+  qcSignOffDate: string;
 }
 
 export function ServicePipelinePage() {
-  const { data, loading, error, reload, repo, user, role, runAction, resolveUnitCode } = useCrm();
+  const { data, loading, error, reload, repo, user, role, runAction, notify, resolveUnitCode } =
+    useCrm();
   const canEdit = canManageJobOrders(role);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | JobCategory>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | JobPriority>('all');
+  const [blockerOnly, setBlockerOnly] = useState(false);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<JobFormState | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [gateHint, setGateHint] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobOrder | null>(null);
+  const [photoUrlDraft, setPhotoUrlDraft] = useState('');
+
+  const vendors = useMemo(
+    () => (data?.contacts ?? []).filter((c) => c.types.includes('vendor')),
+    [data]
+  );
 
   const filteredJobs = useMemo(() => {
     if (!data) return [];
@@ -194,24 +294,86 @@ export function ServicePipelinePage() {
     return data.jobOrders.filter((j) => {
       if (categoryFilter !== 'all' && j.category !== categoryFilter) return false;
       if (priorityFilter !== 'all' && j.priority !== priorityFilter) return false;
+      if (blockerOnly && !isOpenBlocker(j)) return false;
       if (!q) return true;
       const unitCode = resolveUnitCode(j.unitId).toLowerCase();
       return (
         j.title.toLowerCase().includes(q) ||
         j.assignee.toLowerCase().includes(q) ||
         unitCode.includes(q) ||
-        j.description.toLowerCase().includes(q)
+        j.description.toLowerCase().includes(q) ||
+        (j.permitReferenceNo ?? '').toLowerCase().includes(q)
       );
     });
-  }, [data, search, categoryFilter, priorityFilter, resolveUnitCode]);
+  }, [data, search, categoryFilter, priorityFilter, blockerOnly, resolveUnitCode]);
+
+  const blockerCount = useMemo(
+    () => (data?.jobOrders ?? []).filter((j) => isOpenBlocker(j)).length,
+    [data]
+  );
 
   const activeJob = useMemo(
     () => data?.jobOrders.find((j) => j.id === activeDragId) ?? null,
     [data, activeDragId]
   );
 
+  const buildFormFromJob = (job: JobOrder, stageOverride?: JobStage): JobFormState => ({
+    id: job.id,
+    unitId: job.unitId,
+    requesterId: job.requesterId,
+    title: job.title,
+    description: job.description,
+    category: job.category,
+    priority: job.priority,
+    stage: stageOverride ?? job.stage,
+    assignee: job.assignee,
+    crewId: job.crewId ?? '',
+    estimate: String(job.estimate),
+    actualCost: String(job.actualCost),
+    bookedHours: job.bookedHours !== undefined ? String(job.bookedHours) : '',
+    dueDate: job.dueDate,
+    visitDate: job.visitDate ?? '',
+    quoteApproved: Boolean(job.quoteApproved),
+    chargedToOwner: Boolean(job.chargedToOwner),
+    revenueType: job.revenueType ?? 'one_off',
+    permitRequired: Boolean(job.permitRequired),
+    permitStatus: job.permitStatus ?? 'not_filed',
+    permitReferenceNo: job.permitReferenceNo ?? '',
+    permitValidFrom: job.permitValidFrom ?? '',
+    permitValidTo: job.permitValidTo ?? '',
+    permitBuildingNotes: job.permitBuildingNotes ?? '',
+    qcPhotos: job.qcPhotos ? [...job.qcPhotos] : [],
+    qcSignOffBy: job.qcSignOffBy ?? '',
+    qcSignOffDate: job.qcSignOffDate ?? '',
+  });
+
   const handleMoveStage = async (job: JobOrder, targetStage: JobStage) => {
     if (!canEdit || job.stage === targetStage) return;
+
+    if (requiresScheduleModal(job, targetStage)) {
+      setForm(buildFormFromJob(job, targetStage));
+      setSelectedJob(job);
+      setFormErrors({});
+      setPhotoUrlDraft('');
+      setGateHint(
+        'Before moving to Scheduled Crew, confirm quote approval, assign a vendor/crew, and ensure any required WPITS permit is Approved with a visit date inside its validity window.'
+      );
+      setModalOpen(true);
+      return;
+    }
+
+    if (requiresQcSignOffModal(job, targetStage)) {
+      setForm(buildFormFromJob(job, targetStage));
+      setSelectedJob(job);
+      setFormErrors({});
+      setPhotoUrlDraft('');
+      setGateHint(
+        'Before moving to Invoice/Upsell, attach at least one QC photo and enter the sign-off name and date.'
+      );
+      setModalOpen(true);
+      return;
+    }
+
     await runAction(
       () => repo.moveJobOrderStage(job.id, targetStage, user.uid),
       `Job order moved to ${targetStage}`
@@ -236,42 +398,100 @@ export function ServicePipelinePage() {
 
   const openCreate = () => {
     if (!data) return;
+    const firstRequester =
+      data.contacts.find((c) => c.types.some((t) => t !== 'vendor'))?.id ??
+      data.contacts[0]?.id ??
+      user.uid;
     setForm({
       unitId: data.units[0]?.id ?? '',
-      requesterId: data.contacts[0]?.id ?? '',
+      requesterId: firstRequester,
       title: '',
       description: '',
-      category: 'repair',
+      category: 'hvac',
       priority: 'medium',
-      stage: 'Requested',
+      stage: 'DM/Quote Request',
       assignee: 'Unassigned',
-      estimate: '5000',
+      crewId: '',
+      estimate: '4500',
       actualCost: '0',
+      bookedHours: '3',
       dueDate: addDaysISO(5),
+      visitDate: '',
+      quoteApproved: false,
+      chargedToOwner: false,
+      revenueType: 'one_off',
+      permitRequired: false,
+      permitStatus: 'not_filed',
+      permitReferenceNo: '',
+      permitValidFrom: '',
+      permitValidTo: '',
+      permitBuildingNotes: '',
+      qcPhotos: [],
+      qcSignOffBy: '',
+      qcSignOffDate: '',
     });
     setSelectedJob(null);
+    setGateHint(null);
+    setPhotoUrlDraft('');
     setFormErrors({});
     setModalOpen(true);
   };
 
   const openEdit = (job: JobOrder) => {
-    setForm({
-      id: job.id,
-      unitId: job.unitId,
-      requesterId: job.requesterId,
-      title: job.title,
-      description: job.description,
-      category: job.category,
-      priority: job.priority,
-      stage: job.stage,
-      assignee: job.assignee,
-      estimate: String(job.estimate),
-      actualCost: String(job.actualCost),
-      dueDate: job.dueDate,
-    });
+    setForm(buildFormFromJob(job));
     setSelectedJob(job);
+    setGateHint(null);
+    setPhotoUrlDraft('');
     setFormErrors({});
     setModalOpen(true);
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !form) return;
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      const next: QcPhoto = {
+        id: createId('qc'),
+        name: file.name.slice(0, 60),
+        url: dataUrl,
+        uploadedAt: new Date().toISOString(),
+      };
+      setForm({ ...form, qcPhotos: [...form.qcPhotos, next] });
+    } catch (err) {
+      notify({
+        kind: 'error',
+        title: 'Image upload failed',
+        description: err instanceof Error ? err.message : 'Please try a PNG or JPEG image.',
+      });
+    }
+  };
+
+  const handleAddPhotoUrl = () => {
+    if (!form) return;
+    const trimmed = photoUrlDraft.trim();
+    if (!isSafeImageUrl(trimmed)) {
+      notify({
+        kind: 'error',
+        title: 'Invalid image URL',
+        description: 'Enter a valid https:// or http:// image link.',
+      });
+      return;
+    }
+    setForm({
+      ...form,
+      qcPhotos: [
+        ...form.qcPhotos,
+        {
+          id: createId('qc'),
+          name: 'QC Photo',
+          url: trimmed,
+          uploadedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    setPhotoUrlDraft('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -283,8 +503,12 @@ export function ServicePipelinePage() {
     if (!form.requesterId) errs.requesterId = 'Select a requester.';
     const est = Number(form.estimate);
     const act = Number(form.actualCost);
+    const hrs = form.bookedHours.trim() === '' ? undefined : Number(form.bookedHours);
     if (!Number.isFinite(est) || est < 0) errs.estimate = 'Enter a valid estimate.';
     if (!Number.isFinite(act) || act < 0) errs.actualCost = 'Enter a valid actual cost.';
+    if (hrs !== undefined && (!Number.isFinite(hrs) || hrs < 0)) {
+      errs.bookedHours = 'Enter valid hours.';
+    }
     if (!form.dueDate) errs.dueDate = 'Due date is required.';
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -302,9 +526,24 @@ export function ServicePipelinePage() {
             priority: form.priority,
             stage: form.stage,
             assignee: form.assignee.trim() || 'Unassigned',
+            crewId: form.crewId || undefined,
             estimate: est,
             actualCost: act,
+            bookedHours: hrs,
             dueDate: form.dueDate,
+            visitDate: form.visitDate || undefined,
+            quoteApproved: form.quoteApproved,
+            chargedToOwner: form.chargedToOwner,
+            revenueType: form.revenueType,
+            permitRequired: form.permitRequired,
+            permitStatus: form.permitRequired ? form.permitStatus : undefined,
+            permitReferenceNo: form.permitReferenceNo.trim() || undefined,
+            permitValidFrom: form.permitValidFrom || undefined,
+            permitValidTo: form.permitValidTo || undefined,
+            permitBuildingNotes: form.permitBuildingNotes.trim() || undefined,
+            qcPhotos: form.qcPhotos,
+            qcSignOffBy: form.qcSignOffBy.trim() || undefined,
+            qcSignOffDate: form.qcSignOffDate || undefined,
           },
           user.uid
         ),
@@ -313,23 +552,26 @@ export function ServicePipelinePage() {
     if (saved) setModalOpen(false);
   };
 
-  if (loading) return <LoadingState label="Loading service pipeline…" />;
-  if (error || !data) return <ErrorState message={error ?? 'Unable to load job orders.'} onRetry={reload} />;
+  if (loading) return <LoadingState label="Loading service & move-in pipeline…" />;
+  if (error || !data)
+    return <ErrorState message={error ?? 'Unable to load job orders.'} onRetry={reload} />;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Service Pipeline</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Service &amp; Move-In Pipeline
+          </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Repairs, furnishing, and renovations. Jobs cannot move to In Progress before Approved.
+            Scheduling requires quote approval, assigned crew, and an approved WPITS permit when required. Invoicing requires QC photo sign-off.
           </p>
         </div>
         {canEdit && (
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600 whitespace-nowrap shrink-0"
+            className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-600"
           >
             <Plus className="h-4 w-4" />
             New job order
@@ -338,18 +580,18 @@ export function ServicePipelinePage() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4 md:flex-row md:items-center">
-        <div className="relative flex-1 md:max-w-md">
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4 lg:flex-row lg:items-center">
+        <div className="relative flex-1 lg:max-w-md">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by title, unit code, or vendor…"
+            placeholder="Search by title, unit, crew, or WPITS ref…"
             className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm"
           />
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as 'all' | JobCategory)}
@@ -357,9 +599,11 @@ export function ServicePipelinePage() {
             aria-label="Filter by category"
           >
             <option value="all">All categories</option>
-            <option value="repair">Repair</option>
-            <option value="furnishing">Furnishing</option>
-            <option value="renovation">Renovation</option>
+            {JOB_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
           </select>
           <select
             value={priorityFilter}
@@ -373,6 +617,15 @@ export function ServicePipelinePage() {
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
+          <label className="col-span-2 inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 sm:col-span-1">
+            <input
+              type="checkbox"
+              checked={blockerOnly}
+              onChange={(e) => setBlockerOnly(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700"
+            />
+            Blockers only ({blockerCount})
+          </label>
         </div>
       </div>
 
@@ -425,14 +678,21 @@ export function ServicePipelinePage() {
         title={form?.id ? 'Job order details' : 'New job order'}
         subtitle={
           form?.id
-            ? `${resolveUnitCode(form.unitId)} · Workflow requires Approved before In Progress`
-            : 'Log a repair, furnishing, or renovation ticket.'
+            ? `${resolveUnitCode(form.unitId)} · WPITS permit & QC photo sign-off workflow`
+            : 'Log an HVAC, pest control, movers, move-in bundle, or repair ticket.'
         }
         size="xl"
       >
         {form && (
           <div className="space-y-6">
-            <form onSubmit={handleSubmit} className="space-y-4">
+            {gateHint && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                {gateHint}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-5">
+              {/* Core Details */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700">Title</label>
@@ -463,17 +723,31 @@ export function ServicePipelinePage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Requester</label>
-                  <select
-                    value={form.requesterId}
-                    onChange={(e) => setForm({ ...form, requesterId: e.target.value })}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    {data.contacts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                  {data.contacts.filter((c) => c.types.some((t) => t !== 'vendor')).length > 0 ? (
+                    <select
+                      value={form.requesterId}
+                      onChange={(e) => setForm({ ...form, requesterId: e.target.value })}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {data.contacts
+                        .filter((c) => c.types.some((t) => t !== 'vendor'))
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      {!data.contacts.some((c) => c.id === form.requesterId) && (
+                        <option value={form.requesterId}>{form.requesterId}</option>
+                      )}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={form.requesterId}
+                      onChange={(e) => setForm({ ...form, requesterId: e.target.value })}
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Category</label>
@@ -482,9 +756,11 @@ export function ServicePipelinePage() {
                     onChange={(e) => setForm({ ...form, category: e.target.value as JobCategory })}
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
-                    <option value="repair">Repair</option>
-                    <option value="furnishing">Furnishing</option>
-                    <option value="renovation">Renovation</option>
+                    {JOB_CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -515,14 +791,55 @@ export function ServicePipelinePage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Assignee / Vendor</label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Assigned Vendor / Crew
+                  </label>
+                  <select
+                    value={form.crewId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const v = vendors.find((c) => c.id === nextId);
+                      setForm({
+                        ...form,
+                        crewId: nextId,
+                        assignee: v ? v.name : form.assignee,
+                      });
+                    }}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="">Unassigned / custom</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} {v.trade ? `(${v.trade})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Assignee label</label>
                   <input
                     type="text"
                     value={form.assignee}
                     onChange={(e) => setForm({ ...form, assignee: e.target.value })}
-                    placeholder="Benito Cruz (Plumbing)"
+                    placeholder="CoolBreeze HVAC Crew"
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Booked hours (crew KPI)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={form.bookedHours}
+                    onChange={(e) => setForm({ ...form, bookedHours: e.target.value })}
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                  />
+                  {formErrors.bookedHours && (
+                    <p className="mt-1 text-xs text-rose-600">{formErrors.bookedHours}</p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Estimate (PHP)</label>
@@ -550,7 +867,7 @@ export function ServicePipelinePage() {
                     <p className="mt-1 text-xs text-rose-600">{formErrors.actualCost}</p>
                   )}
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label className="block text-xs font-medium text-slate-700">Due date</label>
                   <input
                     type="date"
@@ -562,15 +879,240 @@ export function ServicePipelinePage() {
                     <p className="mt-1 text-xs text-rose-600">{formErrors.dueDate}</p>
                   )}
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Scheduled visit date
+                  </label>
+                  <input
+                    type="date"
+                    value={form.visitDate}
+                    onChange={(e) => setForm({ ...form, visitDate: e.target.value })}
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Revenue type</label>
+                  <select
+                    value={form.revenueType}
+                    onChange={(e) =>
+                      setForm({ ...form, revenueType: e.target.value as RevenueType })
+                    }
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="one_off">One-off job</option>
+                    <option value="recurring">Recurring service plan</option>
+                  </select>
+                </div>
+                <div className="flex flex-col justify-end gap-2 pb-1">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={form.quoteApproved}
+                      onChange={(e) => setForm({ ...form, quoteApproved: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                    />
+                    Quote approved
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={form.chargedToOwner}
+                      onChange={(e) => setForm({ ...form, chargedToOwner: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                    />
+                    Charge to Owner Statement
+                  </label>
+                </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700">Description</label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={form.description}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}
                     placeholder="Scope of work, access instructions, or owner notes…"
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                   />
+                </div>
+              </div>
+
+              {/* WPITS Permit / Gate Pass section */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                      WPITS Permit / Gate Pass
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      When required, the permit must be Approved and visit date inside its validity window before scheduling crew.
+                    </p>
+                  </div>
+                  <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={form.permitRequired}
+                      onChange={(e) => setForm({ ...form, permitRequired: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                    />
+                    Permit required
+                  </label>
+                </div>
+
+                {form.permitRequired && (
+                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Permit status</label>
+                      <select
+                        value={form.permitStatus}
+                        onChange={(e) =>
+                          setForm({ ...form, permitStatus: e.target.value as PermitStatus })
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      >
+                        <option value="not_filed">Not filed</option>
+                        <option value="filed">Filed</option>
+                        <option value="approved">Approved</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Reference no.</label>
+                      <input
+                        type="text"
+                        value={form.permitReferenceNo}
+                        onChange={(e) => setForm({ ...form, permitReferenceNo: e.target.value })}
+                        placeholder="WPITS-BGC-2026-884"
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Valid from</label>
+                      <input
+                        type="date"
+                        value={form.permitValidFrom}
+                        onChange={(e) => setForm({ ...form, permitValidFrom: e.target.value })}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Valid to</label>
+                      <input
+                        type="date"
+                        value={form.permitValidTo}
+                        onChange={(e) => setForm({ ...form, permitValidTo: e.target.value })}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Building admin notes
+                      </label>
+                      <input
+                        type="text"
+                        value={form.permitBuildingNotes}
+                        onChange={(e) => setForm({ ...form, permitBuildingNotes: e.target.value })}
+                        placeholder="Service elevator hours, ID deposit, PPE requirements…"
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* QC Photo Sign-off section */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                    QC Photo Sign-off
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    At least one QC photo plus sign-off name and date are required before moving to Invoice/Upsell.
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <label className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload photo
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handlePhotoUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                  <div className="flex flex-1 gap-2">
+                    <input
+                      type="url"
+                      value={photoUrlDraft}
+                      onChange={(e) => setPhotoUrlDraft(e.target.value)}
+                      placeholder="Or paste https:// photo URL"
+                      className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddPhotoUrl}
+                      className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+
+                {form.qcPhotos.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    {form.qcPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className="relative overflow-hidden rounded-md border border-slate-200 bg-white"
+                      >
+                        <img
+                          src={photo.url}
+                          alt={photo.name}
+                          className="h-24 w-full object-cover"
+                        />
+                        <div className="flex items-center justify-between gap-1 px-2 py-1 text-[11px]">
+                          <span className="truncate text-slate-600">{photo.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm({
+                                ...form,
+                                qcPhotos: form.qcPhotos.filter((p) => p.id !== photo.id),
+                              })
+                            }
+                            className="rounded p-0.5 text-slate-400 hover:text-rose-600"
+                            aria-label={`Remove ${photo.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Signed off by (name)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.qcSignOffBy}
+                      onChange={(e) => setForm({ ...form, qcSignOffBy: e.target.value })}
+                      placeholder="Jerome Dizon"
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">Sign-off date</label>
+                    <input
+                      type="date"
+                      value={form.qcSignOffDate}
+                      onChange={(e) => setForm({ ...form, qcSignOffDate: e.target.value })}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
               </div>
 

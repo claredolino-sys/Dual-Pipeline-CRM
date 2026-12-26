@@ -7,7 +7,9 @@ import { AuditTrailPage } from './pages/AuditTrailPage';
 import { ContactsPage } from './pages/ContactsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LeasesPage } from './pages/LeasesPage';
+import { OwnerStatementsPage } from './pages/OwnerStatementsPage';
 import { PropertyPipelinePage } from './pages/PropertyPipelinePage';
+import { RemindersPage } from './pages/RemindersPage';
 import { ServicePipelinePage } from './pages/ServicePipelinePage';
 import { UnitDetailPage } from './pages/UnitDetailPage';
 import { UnitsPage } from './pages/UnitsPage';
@@ -87,6 +89,22 @@ export default function App() {
                 element={
                   <RoleGate module="leases">
                     <LeasesPage />
+                  </RoleGate>
+                }
+              />
+              <Route
+                path="/reminders"
+                element={
+                  <RoleGate module="reminders">
+                    <RemindersPage />
+                  </RoleGate>
+                }
+              />
+              <Route
+                path="/owner-statements"
+                element={
+                  <RoleGate module="owner_statements">
+                    <OwnerStatementsPage />
                   </RoleGate>
                 }
               />

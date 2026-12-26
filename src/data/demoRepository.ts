@@ -6,7 +6,6 @@ import {
   AuditAction,
   AuditEntityType,
   AuditLog,
-  BusinessRuleError,
   Contact,
   CrmSnapshot,
   Deal,
@@ -14,89 +13,69 @@ import {
   JobOrder,
   JobStage,
   Lease,
+  PROPERTY_STAGES,
+  Reminder,
+  ReminderStatus,
+  SaleRecord,
+  SERVICE_STAGES,
+  TeamMember,
   Unit,
 } from '../types/crm';
 import { addDaysISO, createId, formatPHP } from '../utils/format';
 import {
-  assertCanCloseLeaseDeal,
-  assertCanCloseSaleDeal,
   assertCanCreateRenewal,
+  assertCanEnterContract,
+  assertCanHandover,
   assertCanReserveUnit,
   assertJobOrderTransition,
   assertLeaseIsActive,
   assertLostReason,
   assertValidLeaseInput,
+  assertValidSaleRecord,
+  isDealHoldingReservation,
 } from './businessRules';
+import { computeMissingReminders, DEFAULT_AC_INTERVAL_MONTHS } from './reminderEngine';
 import { CloseLeaseInput, CrmRepository, RecordAuditInput } from './repository';
 import { buildSeedData, DEMO_TEAM } from './seed';
 
-const STORAGE_KEY = 'laya_estates_crm_demo_v1';
+// Bump storage key cleanly so returning demo users immediately receive the SPCE addendum dataset
+const STORAGE_KEY = 'laya_estates_crm_demo_v2_spce';
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function isValidSnapshot(raw: Partial<CrmSnapshot> | null): raw is CrmSnapshot {
+  if (!raw || !Array.isArray(raw.units) || !Array.isArray(raw.deals) || !Array.isArray(raw.jobOrders)) {
+    return false;
+  }
+  const hasNewDealStages = raw.deals.every((d) =>
+    (PROPERTY_STAGES as readonly string[]).includes(d.stage)
+  );
+  const hasNewJobStages = raw.jobOrders.every((j) =>
+    (SERVICE_STAGES as readonly string[]).includes(j.stage)
+  );
+  return hasNewDealStages && hasNewJobStages && Array.isArray(raw.reminders);
+}
+
 export class LocalDemoRepository implements CrmRepository {
   readonly mode = 'demo' as const;
-  readonly teamMembers = DEMO_TEAM;
-
+  readonly teamMembers: TeamMember[] = DEMO_TEAM;
   private state: CrmSnapshot;
   private listeners = new Set<(snapshot: CrmSnapshot) => void>();
-  private currentActor: AppUser | null = null;
+  private actor: AppUser = {
+    uid: DEMO_TEAM[0].id,
+    displayName: DEMO_TEAM[0].name,
+    email: DEMO_TEAM[0].email,
+    role: DEMO_TEAM[0].role,
+  };
 
   constructor() {
     this.state = this.readFromStorage();
   }
 
   setActor(actor: AppUser): void {
-    this.currentActor = actor;
-  }
-
-  private resolveActor(userId?: string, overrideActor?: AppUser): {
-    actorId: string;
-    actorName: string;
-    actorEmail?: string;
-    actorRole: AppUser['role'];
-  } {
-    if (overrideActor) {
-      return {
-        actorId: overrideActor.uid,
-        actorName: overrideActor.displayName,
-        actorEmail: overrideActor.email,
-        actorRole: overrideActor.role,
-      };
-    }
-    if (userId && this.currentActor && this.currentActor.uid === userId) {
-      return {
-        actorId: this.currentActor.uid,
-        actorName: this.currentActor.displayName,
-        actorEmail: this.currentActor.email,
-        actorRole: this.currentActor.role,
-      };
-    }
-    const member = userId ? DEMO_TEAM.find((m) => m.id === userId) : undefined;
-    if (member) {
-      return {
-        actorId: member.id,
-        actorName: member.name,
-        actorEmail: member.email,
-        actorRole: member.role,
-      };
-    }
-    if (this.currentActor) {
-      return {
-        actorId: userId ?? this.currentActor.uid,
-        actorName: this.currentActor.displayName,
-        actorEmail: this.currentActor.email,
-        actorRole: this.currentActor.role,
-      };
-    }
-    return {
-      actorId: userId ?? DEMO_TEAM[0].id,
-      actorName: DEMO_TEAM[0].name,
-      actorEmail: DEMO_TEAM[0].email,
-      actorRole: DEMO_TEAM[0].role,
-    };
+    this.actor = actor;
   }
 
   private readFromStorage(): CrmSnapshot {
@@ -104,41 +83,32 @@ export class LocalDemoRepository implements CrmRepository {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<CrmSnapshot>;
-        if (
-          Array.isArray(parsed.contacts) &&
-          Array.isArray(parsed.units) &&
-          Array.isArray(parsed.deals) &&
-          Array.isArray(parsed.leases) &&
-          Array.isArray(parsed.jobOrders) &&
-          Array.isArray(parsed.activities)
-        ) {
-          const auditLogs = Array.isArray(parsed.auditLogs)
-            ? parsed.auditLogs
-            : buildSeedData().auditLogs;
+        if (isValidSnapshot(parsed)) {
           return {
-            contacts: parsed.contacts,
-            units: parsed.units,
-            deals: parsed.deals,
-            leases: parsed.leases,
-            jobOrders: parsed.jobOrders,
-            activities: parsed.activities,
-            auditLogs,
+            contacts: parsed.contacts ?? [],
+            units: parsed.units ?? [],
+            deals: parsed.deals ?? [],
+            leases: parsed.leases ?? [],
+            jobOrders: parsed.jobOrders ?? [],
+            reminders: parsed.reminders ?? [],
+            activities: parsed.activities ?? [],
+            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           };
         }
       }
     } catch {
-      // ignore corrupted storage and fall back to fresh seed
+      // Fallback to fresh seed data if localStorage is unavailable or corrupted
     }
-    const fresh = buildSeedData();
-    this.writeToStorage(fresh);
-    return fresh;
+    const seed = buildSeedData();
+    this.writeToStorage(seed);
+    return seed;
   }
 
   private writeToStorage(snapshot: CrmSnapshot): void {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
-      // ignore storage quota errors in demo mode
+      // ignore quota errors in restricted browsing contexts
     }
   }
 
@@ -146,6 +116,34 @@ export class LocalDemoRepository implements CrmRepository {
     this.writeToStorage(this.state);
     const snap = clone(this.state);
     this.listeners.forEach((fn) => fn(snap));
+  }
+
+  private resolveActor(userId?: string, explicitActor?: AppUser) {
+    if (explicitActor) {
+      return {
+        actorId: explicitActor.uid,
+        actorName: explicitActor.displayName,
+        actorEmail: explicitActor.email,
+        actorRole: explicitActor.role,
+      };
+    }
+    if (userId) {
+      const member = this.teamMembers.find((m) => m.id === userId);
+      if (member) {
+        return {
+          actorId: member.id,
+          actorName: member.name,
+          actorEmail: member.email,
+          actorRole: member.role,
+        };
+      }
+    }
+    return {
+      actorId: this.actor.uid,
+      actorName: this.actor.displayName,
+      actorEmail: this.actor.email,
+      actorRole: this.actor.role,
+    };
   }
 
   private pushActivity(
@@ -156,11 +154,11 @@ export class LocalDemoRepository implements CrmRepository {
     userId: string
   ): Activity {
     const entry: Activity = {
-      id: createId('a'),
+      id: createId('act'),
       relatedType,
       relatedId,
       kind,
-      text,
+      text: text.slice(0, 1000),
       userId,
       createdAt: new Date().toISOString(),
     };
@@ -197,6 +195,18 @@ export class LocalDemoRepository implements CrmRepository {
     return entry;
   }
 
+  private cancelOpenRemindersForLease(leaseId: string, nowISO: string): number {
+    let cancelled = 0;
+    this.state.reminders = this.state.reminders.map((r) => {
+      if (r.leaseId === leaseId && (r.status === 'open' || r.status === 'snoozed')) {
+        cancelled += 1;
+        return { ...r, status: 'cancelled' as ReminderStatus, updatedAt: nowISO };
+      }
+      return r;
+    });
+    return cancelled;
+  }
+
   async recordAudit(entry: RecordAuditInput): Promise<void> {
     this.pushAuditLog({
       actor: entry.actor,
@@ -211,7 +221,7 @@ export class LocalDemoRepository implements CrmRepository {
   }
 
   async loadAll(): Promise<CrmSnapshot> {
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 80));
     return clone(this.state);
   }
 
@@ -229,7 +239,7 @@ export class LocalDemoRepository implements CrmRepository {
       entityType: 'system',
       entityId: 'workspace',
       entityLabel: 'Laya Estates Demo Dataset',
-      summary: 'Reset demo dataset back to default Metro Manila seed records.',
+      summary: 'Reset demo dataset back to default SPCE addendum records.',
     });
     this.commit();
   }
@@ -242,7 +252,6 @@ export class LocalDemoRepository implements CrmRepository {
       if (idx === -1) throw new Error('Contact not found.');
       const updated: Contact = { ...this.state.contacts[idx], ...input, id: input.id, updatedAt: now };
       this.state.contacts[idx] = updated;
-      // Keep non-PII ownerName on owned units in sync
       this.state.units.forEach((u) => {
         if (u.ownerId === updated.id && u.ownerName !== updated.name) {
           u.ownerName = updated.name;
@@ -279,15 +288,15 @@ export class LocalDemoRepository implements CrmRepository {
   }
 
   async deleteContact(id: string, userId?: string): Promise<void> {
-    const existingContact = this.state.contacts.find((c) => c.id === id);
+    const existing = this.state.contacts.find((c) => c.id === id);
     this.state.contacts = this.state.contacts.filter((c) => c.id !== id);
     this.pushAuditLog({
       userId,
       action: 'delete',
       entityType: 'contact',
       entityId: id,
-      entityLabel: existingContact?.name ?? id,
-      summary: `Deleted contact ${existingContact?.name ?? id}.`,
+      entityLabel: existing?.name ?? id,
+      summary: `Deleted contact ${existing?.name ?? id}.`,
     });
     this.commit();
   }
@@ -295,26 +304,20 @@ export class LocalDemoRepository implements CrmRepository {
   // Units
   async saveUnit(input: Omit<Unit, 'id'> & { id?: string }, userId: string): Promise<Unit> {
     const now = new Date().toISOString();
-    const resolvedOwnerName =
+    const ownerName =
       input.ownerName ?? this.state.contacts.find((c) => c.id === input.ownerId)?.name;
     if (input.id) {
       const idx = this.state.units.findIndex((u) => u.id === input.id);
       if (idx === -1) throw new Error('Unit not found.');
       const prev = this.state.units[idx];
-      const updated: Unit = {
-        ...prev,
-        ...input,
-        id: input.id,
-        ownerName: resolvedOwnerName ?? prev.ownerName,
-        updatedAt: now,
-      };
+      const updated: Unit = { ...prev, ...input, id: input.id, ownerName, updatedAt: now };
       this.state.units[idx] = updated;
       if (prev.status !== updated.status) {
         this.pushActivity(
           'unit',
           updated.id,
           'status_change',
-          `Unit ${updated.code} status changed from ${prev.status} to ${updated.status}.`,
+          `Unit status changed from ${prev.status} to ${updated.status}.`,
           userId
         );
         this.pushAuditLog({
@@ -324,7 +327,6 @@ export class LocalDemoRepository implements CrmRepository {
           entityId: updated.id,
           entityLabel: updated.code,
           summary: `Changed unit ${updated.code} status from ${prev.status} to ${updated.status}.`,
-          details: `${updated.building} (${updated.city}) · ${formatPHP(updated.price)}`,
         });
       } else {
         this.pushActivity('unit', updated.id, 'note', `Updated unit ${updated.code}.`, userId);
@@ -334,20 +336,13 @@ export class LocalDemoRepository implements CrmRepository {
           entityType: 'unit',
           entityId: updated.id,
           entityLabel: updated.code,
-          summary: `Updated unit ${updated.code}.`,
-          details: `${updated.building} · ${updated.city} · ${formatPHP(updated.price)}`,
+          summary: `Updated unit ${updated.code} (${updated.building}).`,
         });
       }
       this.commit();
       return clone(updated);
     }
-    const created: Unit = {
-      ...input,
-      id: createId('u'),
-      ownerName: resolvedOwnerName,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const created: Unit = { ...input, id: createId('u'), ownerName, createdAt: now, updatedAt: now };
     this.state.units = [created, ...this.state.units];
     this.pushActivity('unit', created.id, 'note', `Added unit ${created.code} (${created.building}).`, userId);
     this.pushAuditLog({
@@ -356,23 +351,22 @@ export class LocalDemoRepository implements CrmRepository {
       entityType: 'unit',
       entityId: created.id,
       entityLabel: created.code,
-      summary: `Created unit ${created.code} in ${created.building}.`,
-      details: `${created.city} · ${created.listingType} · ${formatPHP(created.price)} (${created.status})`,
+      summary: `Added unit ${created.code} in ${created.city}.`,
     });
     this.commit();
     return clone(created);
   }
 
   async deleteUnit(id: string, userId?: string): Promise<void> {
-    const existingUnit = this.state.units.find((u) => u.id === id);
+    const existing = this.state.units.find((u) => u.id === id);
     this.state.units = this.state.units.filter((u) => u.id !== id);
     this.pushAuditLog({
       userId,
       action: 'delete',
       entityType: 'unit',
       entityId: id,
-      entityLabel: existingUnit?.code ?? id,
-      summary: `Deleted unit ${existingUnit?.code ?? id}.`,
+      entityLabel: existing?.code ?? id,
+      summary: `Deleted unit ${existing?.code ?? id}.`,
     });
     this.commit();
   }
@@ -383,334 +377,218 @@ export class LocalDemoRepository implements CrmRepository {
     userId: string
   ): Promise<Deal> {
     const now = new Date().toISOString();
-    const nextUnit = this.state.units.find((u) => u.id === input.unitId);
-
     if (input.id) {
       const idx = this.state.deals.findIndex((d) => d.id === input.id);
       if (idx === -1) throw new Error('Deal not found.');
       const prev = this.state.deals[idx];
-      const unitChanged = prev.unitId !== input.unitId;
+      const nextUnit = this.state.units.find((u) => u.id === input.unitId);
+      const prevUnit = this.state.units.find((u) => u.id === prev.unitId);
+      const candidate: Deal = { ...prev, ...input, id: input.id, createdAt: prev.createdAt, updatedAt: now };
 
-      // Validate unit switch BEFORE mutating state
-      if (unitChanged && prev.stage === 'Reserved' && input.stage === 'Reserved') {
-        const candidate: Deal = { ...prev, ...input, id: input.id, stage: 'Reserved', updatedAt: now };
+      if (input.stage === 'Offer/Docs' || input.stage === 'Contract') {
         assertCanReserveUnit(candidate, this.state.deals, nextUnit);
-
-        const prevUnit = this.state.units.find((u) => u.id === prev.unitId);
-        if (prevUnit && prevUnit.status === 'reserved') {
-          prevUnit.status = 'listed';
-          prevUnit.updatedAt = now;
-          this.pushActivity(
-            'unit',
-            prevUnit.id,
-            'status_change',
-            `Reservation released after Deal ${prev.id} reassigned to ${nextUnit?.code ?? input.unitId}.`,
-            userId
-          );
-        }
-        if (nextUnit) {
-          nextUnit.status = 'reserved';
-          nextUnit.updatedAt = now;
-          this.pushActivity(
-            'unit',
-            nextUnit.id,
-            'status_change',
-            `Unit ${nextUnit.code} set to reserved by Deal ${prev.id}.`,
-            userId
-          );
-        }
-      }
-
-      if (prev.stage !== input.stage) {
-        // Validate transition before committing unitId change so failed rules leave no partial mutation
-        const candidate: Deal = { ...prev, ...input, id: input.id, stage: prev.stage, updatedAt: now };
-        if (input.stage === 'Reserved') {
-          assertCanReserveUnit(candidate, this.state.deals, nextUnit);
-        }
-        if (input.stage === 'Lost') {
-          assertLostReason(input.lostReason);
-        }
-        if (input.stage === 'Closed' && candidate.type === 'lease') {
-          throw new BusinessRuleError(
-            'LEASE_FORM_REQUIRED',
-            'Closing a lease deal requires completing the lease agreement form.'
-          );
-        }
-        if (input.stage === 'Closed' && candidate.type === 'sale') {
-          assertCanCloseSaleDeal(candidate, this.state.deals, nextUnit);
-        }
-
-        // If moving out of Reserved AND switching unit, release the old unit first
-        if (unitChanged && prev.stage === 'Reserved') {
-          const prevUnit = this.state.units.find((u) => u.id === prev.unitId);
-          if (prevUnit && prevUnit.status === 'reserved') {
-            prevUnit.status = 'listed';
-            prevUnit.updatedAt = now;
-            this.pushActivity(
-              'unit',
-              prevUnit.id,
-              'status_change',
-              `Reservation released after Deal ${prev.id} changed unit and stage.`,
-              userId
-            );
+        if (input.stage === 'Contract') {
+          if (candidate.type === 'lease' && !candidate.contractLeaseId) {
+            throw new Error('Lease record is required before entering Contract.');
+          }
+          if (candidate.type === 'sale' && !candidate.saleRecord) {
+            throw new Error('Sale record is required before entering Contract.');
           }
         }
-
-        this.state.deals[idx] = candidate;
-        await this.moveDealStage(input.id, input.stage, userId, { lostReason: input.lostReason });
-        return clone(this.state.deals[idx]);
+        if (prevUnit && prevUnit.id !== nextUnit?.id && isDealHoldingReservation(prev) && prevUnit.status === 'reserved') {
+          prevUnit.status = 'listed';
+          prevUnit.updatedAt = now;
+        }
+        if (nextUnit && nextUnit.status !== 'sold') {
+          nextUnit.status = 'reserved';
+          nextUnit.updatedAt = now;
+        }
+      } else if (input.stage === 'Handover') {
+        assertCanHandover(candidate, nextUnit, candidate.handoverDate ?? '');
+        if (nextUnit) {
+          nextUnit.status = candidate.type === 'lease' ? 'leased' : 'sold';
+          nextUnit.updatedAt = now;
+        }
+        candidate.closedAt = candidate.closedAt ?? now;
+      } else if (input.stage === 'Lost') {
+        candidate.lostReason = assertLostReason(input.lostReason);
+        if (isDealHoldingReservation(prev) && prevUnit && prevUnit.status === 'reserved') {
+          prevUnit.status = 'listed';
+          prevUnit.updatedAt = now;
+        }
+      } else if (isDealHoldingReservation(prev) && prevUnit && prevUnit.status === 'reserved') {
+        prevUnit.status = 'listed';
+        prevUnit.updatedAt = now;
       }
 
-      const updated: Deal = { ...prev, ...input, id: input.id, updatedAt: now };
-      this.state.deals[idx] = updated;
-      const contactName = this.state.contacts.find((c) => c.id === updated.contactId)?.name ?? updated.contactId;
-      this.pushAuditLog({
-        userId,
-        action: 'update',
-        entityType: 'deal',
-        entityId: updated.id,
-        entityLabel: `${nextUnit?.code ?? updated.unitId} · ${contactName}`,
-        summary: `Updated deal details (${updated.type} in ${updated.stage}).`,
-        details: `Value: ${formatPHP(updated.value)} · Follow-up: ${updated.nextFollowUp}`,
-      });
+      this.state.deals[idx] = candidate;
+      const unitCode = nextUnit?.code ?? candidate.unitId;
+      const contactName = this.state.contacts.find((c) => c.id === candidate.contactId)?.name ?? candidate.contactId;
+
+      if (prev.stage !== candidate.stage) {
+        this.pushActivity(
+          'deal',
+          candidate.id,
+          'status_change',
+          `Stage changed from ${prev.stage} to ${candidate.stage}${candidate.lostReason && candidate.stage === 'Lost' ? `. Reason: ${candidate.lostReason}` : '.'}`,
+          userId
+        );
+        this.pushAuditLog({
+          userId,
+          action: 'stage_change',
+          entityType: 'deal',
+          entityId: candidate.id,
+          entityLabel: `${unitCode} · ${contactName}`,
+          summary: `Moved deal stage from ${prev.stage} to ${candidate.stage}.`,
+          details: candidate.lostReason ? `Reason: ${candidate.lostReason}` : formatPHP(candidate.value),
+        });
+      } else {
+        this.pushAuditLog({
+          userId,
+          action: 'update',
+          entityType: 'deal',
+          entityId: candidate.id,
+          entityLabel: `${unitCode} · ${contactName}`,
+          summary: `Updated deal for ${unitCode} (${contactName}).`,
+          details: `${candidate.type} · ${candidate.stage} · ${formatPHP(candidate.value)}`,
+        });
+      }
       this.commit();
-      return clone(updated);
+      return clone(candidate);
     }
 
-    const tempDeal: Deal = {
+    const id = createId('d');
+    const created: Deal = {
       ...input,
-      id: createId('d'),
+      id,
       createdAt: input.createdAt ?? now,
       updatedAt: now,
     };
-
-    if (tempDeal.stage === 'Reserved') {
-      assertCanReserveUnit(tempDeal, this.state.deals, nextUnit);
-    }
-    if (tempDeal.stage === 'Lost') {
-      tempDeal.lostReason = assertLostReason(tempDeal.lostReason);
-    }
-    if (tempDeal.stage === 'Closed' && tempDeal.type === 'lease') {
-      throw new BusinessRuleError(
-        'LEASE_FORM_REQUIRED',
-        'Create the deal in Negotiation or Reserved first, then close it to capture the lease agreement.'
-      );
-    }
-    if (tempDeal.stage === 'Closed' && tempDeal.type === 'sale') {
-      assertCanCloseSaleDeal(tempDeal, this.state.deals, nextUnit);
+    const nextUnit = this.state.units.find((u) => u.id === created.unitId);
+    if (created.stage === 'Offer/Docs') {
+      assertCanReserveUnit(created, this.state.deals, nextUnit);
+      if (nextUnit) {
+        nextUnit.status = 'reserved';
+        nextUnit.updatedAt = now;
+      }
+    } else if (created.stage === 'Lost') {
+      created.lostReason = assertLostReason(created.lostReason);
     }
 
-    this.state.deals = [tempDeal, ...this.state.deals];
+    this.state.deals = [created, ...this.state.deals];
+    const unitCode = nextUnit?.code ?? created.unitId;
+    const contactName = this.state.contacts.find((c) => c.id === created.contactId)?.name ?? created.contactId;
     this.pushActivity(
       'deal',
-      tempDeal.id,
-      'status_change',
-      `Created ${tempDeal.type} deal in ${tempDeal.stage} for ${nextUnit?.code ?? tempDeal.unitId}.`,
-      userId
-    );
-    this.pushActivity(
-      'unit',
-      tempDeal.unitId,
+      created.id,
       'note',
-      `New ${tempDeal.type} deal opened in ${tempDeal.stage}.`,
+      `Created ${created.type} deal for ${unitCode} in ${created.stage}.`,
       userId
     );
-
-    if (tempDeal.stage === 'Reserved' && nextUnit) {
-      nextUnit.status = 'reserved';
-      nextUnit.updatedAt = now;
-      this.pushActivity(
-        'unit',
-        nextUnit.id,
-        'status_change',
-        `Unit ${nextUnit.code} set to reserved by Deal ${tempDeal.id}.`,
-        userId
-      );
-    }
-    if (tempDeal.stage === 'Closed' && tempDeal.type === 'sale' && nextUnit) {
-      tempDeal.closedAt = now;
-      nextUnit.status = 'sold';
-      nextUnit.updatedAt = now;
-      this.pushActivity(
-        'unit',
-        nextUnit.id,
-        'status_change',
-        `Unit ${nextUnit.code} marked sold via Deal ${tempDeal.id}.`,
-        userId
-      );
-    }
-
-    const contactName =
-      this.state.contacts.find((c) => c.id === tempDeal.contactId)?.name ?? tempDeal.contactId;
     this.pushAuditLog({
       userId,
       action: 'create',
       entityType: 'deal',
-      entityId: tempDeal.id,
-      entityLabel: `${nextUnit?.code ?? tempDeal.unitId} · ${contactName}`,
-      summary: `Created ${tempDeal.type} deal in ${tempDeal.stage} for ${nextUnit?.code ?? tempDeal.unitId}.`,
-      details: `Value: ${formatPHP(tempDeal.value)} · Source: ${tempDeal.source}`,
+      entityId: created.id,
+      entityLabel: `${unitCode} · ${contactName}`,
+      summary: `Created ${created.type} deal for ${unitCode} (${contactName}).`,
+      details: `${created.stage} · ${formatPHP(created.value)}`,
     });
-
     this.commit();
-    return clone(tempDeal);
+    return clone(created);
   }
 
   async moveDealStage(
     dealId: string,
     targetStage: DealStage,
     userId: string,
-    options?: { lostReason?: string }
+    options?: { lostReason?: string; handoverDate?: string }
   ): Promise<void> {
     const deal = this.state.deals.find((d) => d.id === dealId);
     if (!deal) throw new Error('Deal not found.');
     if (deal.stage === targetStage) return;
-
     const unit = this.state.units.find((u) => u.id === deal.unitId);
+    const contact = this.state.contacts.find((c) => c.id === deal.contactId);
     const prevStage = deal.stage;
     const now = new Date().toISOString();
 
-    // Rule 2: lease deals must go through closeLeaseDeal to create the lease record
-    if (deal.type === 'lease' && targetStage === 'Closed') {
-      throw new BusinessRuleError(
-        'LEASE_FORM_REQUIRED',
-        'Closing a lease deal requires completing the lease agreement form.'
-      );
-    }
-    if (deal.type === 'sale' && targetStage === 'Closed') {
-      assertCanCloseSaleDeal(deal, this.state.deals, unit);
-    }
-
-    // Rule 1: only one active reservation per unit
-    if (targetStage === 'Reserved') {
+    if (targetStage === 'Offer/Docs') {
       assertCanReserveUnit(deal, this.state.deals, unit);
-    }
-
-    // Rule 3: moving to Lost requires reason & releases reservation made by this deal
-    if (targetStage === 'Lost') {
-      const reason = assertLostReason(options?.lostReason);
-      deal.lostReason = reason;
-      if (prevStage === 'Reserved' && unit && unit.status === 'reserved') {
-        unit.status = 'listed';
-        unit.updatedAt = now;
-        this.pushActivity(
-          'unit',
-          unit.id,
-          'status_change',
-          `Reservation released after Deal ${deal.id} was marked Lost. Unit ${unit.code} returned to listed.`,
-          userId
-        );
-      }
-    } else {
-      if (prevStage === 'Reserved' && targetStage !== 'Closed' && unit && unit.status === 'reserved') {
-        unit.status = 'listed';
-        unit.updatedAt = now;
-        this.pushActivity(
-          'unit',
-          unit.id,
-          'status_change',
-          `Reservation released as Deal ${deal.id} moved back to ${targetStage}. Unit ${unit.code} returned to listed.`,
-          userId
-        );
-      }
-      if (prevStage === 'Lost') {
-        delete deal.lostReason;
-      }
-    }
-
-    // Apply Rule 1 unit side-effect
-    if (targetStage === 'Reserved' && unit) {
-      unit.status = 'reserved';
-      unit.updatedAt = now;
-      this.pushActivity(
-        'unit',
-        unit.id,
-        'status_change',
-        `Unit ${unit.code} set to reserved by Deal ${deal.id}.`,
-        userId
-      );
-    }
-
-    // Apply Rule 2 sale close side-effect
-    if (targetStage === 'Closed' && deal.type === 'sale') {
-      deal.closedAt = now;
       if (unit) {
-        unit.status = 'sold';
+        unit.status = 'reserved';
         unit.updatedAt = now;
-        this.pushActivity(
-          'unit',
-          unit.id,
-          'status_change',
-          `Unit ${unit.code} marked sold as Deal ${deal.id} closed.`,
-          userId
-        );
       }
+      deal.stage = 'Offer/Docs';
+      this.pushActivity('deal', deal.id, 'status_change', `Moved from ${prevStage} to Offer/Docs. Unit ${unit?.code ?? deal.unitId} reserved.`, userId);
+      if (unit) {
+        this.pushActivity('unit', unit.id, 'status_change', `Unit status set to reserved via Offer/Docs (${contact?.name ?? deal.contactId}).`, userId);
+      }
+    } else if (targetStage === 'Contract') {
+      assertCanEnterContract(deal, this.state.deals, unit);
+      if (deal.type === 'lease' && !deal.contractLeaseId) {
+        throw new Error('Lease record is required before moving to Contract.');
+      }
+      if (deal.type === 'sale' && !deal.saleRecord) {
+        throw new Error('Sale record is required before moving to Contract.');
+      }
+      if (unit && unit.status !== 'sold') {
+        unit.status = 'reserved';
+        unit.updatedAt = now;
+      }
+      deal.stage = 'Contract';
+      deal.contractSignedAt = deal.contractSignedAt ?? now;
+    } else if (targetStage === 'Handover') {
+      await this.completeHandover(dealId, options?.handoverDate ?? '', userId);
+      return;
+    } else if (targetStage === 'Lost') {
+      const reason = assertLostReason(options?.lostReason);
+      const wasReserving = isDealHoldingReservation(deal);
+      deal.stage = 'Lost';
+      deal.lostReason = reason;
+      if (wasReserving && unit && unit.status === 'reserved') {
+        unit.status = 'listed';
+        unit.updatedAt = now;
+        this.pushActivity('unit', unit.id, 'status_change', `Reservation released after Deal ${deal.id} marked Lost. Unit returned to listed.`, userId);
+      }
+      this.pushActivity('deal', deal.id, 'status_change', `Moved from ${prevStage} to Lost. Reason: ${reason}`, userId);
+    } else {
+      // Moving back to Inquiry / Viewing releases reservation if previously held
+      if (isDealHoldingReservation(deal) && unit && unit.status === 'reserved') {
+        unit.status = 'listed';
+        unit.updatedAt = now;
+        this.pushActivity('unit', unit.id, 'status_change', `Reservation released; unit returned to listed.`, userId);
+      }
+      deal.stage = targetStage;
+      this.pushActivity('deal', deal.id, 'status_change', `Stage changed from ${prevStage} to ${targetStage}.`, userId);
     }
 
-    deal.stage = targetStage;
     deal.updatedAt = now;
-
-    // Rule 7: log stage change
-    const reasonSuffix = targetStage === 'Lost' && deal.lostReason ? ` Reason: ${deal.lostReason}` : '';
-    this.pushActivity(
-      'deal',
-      deal.id,
-      'status_change',
-      `Stage changed from ${prevStage} to ${targetStage}.${reasonSuffix}`,
-      userId
-    );
-    if (unit) {
-      this.pushActivity(
-        'unit',
-        unit.id,
-        'status_change',
-        `Deal ${deal.id} moved from ${prevStage} to ${targetStage}.${reasonSuffix}`,
-        userId
-      );
-    }
-    const contactName =
-      this.state.contacts.find((c) => c.id === deal.contactId)?.name ?? deal.contactId;
     this.pushAuditLog({
       userId,
       action: 'stage_change',
       entityType: 'deal',
       entityId: deal.id,
-      entityLabel: `${unit?.code ?? deal.unitId} · ${contactName}`,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contact?.name ?? deal.contactId}`,
       summary: `Moved deal from ${prevStage} to ${targetStage}.`,
-      details: `${formatPHP(deal.value)}${reasonSuffix ? ` ·${reasonSuffix}` : ''}`,
+      details: options?.lostReason ? `Reason: ${options.lostReason}` : undefined,
     });
-
     this.commit();
   }
 
-  async closeLeaseDeal(dealId: string, leaseInput: CloseLeaseInput, userId: string): Promise<Lease> {
+  async enterContractWithLease(
+    dealId: string,
+    leaseInput: CloseLeaseInput,
+    userId: string
+  ): Promise<Lease> {
     const deal = this.state.deals.find((d) => d.id === dealId);
     if (!deal) throw new Error('Deal not found.');
     const unit = this.state.units.find((u) => u.id === deal.unitId);
-
-    // Rule 2: validate lease inputs & reservation conflicts before mutating anything
+    assertCanEnterContract(deal, this.state.deals, unit);
     assertValidLeaseInput(leaseInput);
-    assertCanCloseLeaseDeal(deal, this.state.deals, unit);
 
     const now = new Date().toISOString();
     const prevStage = deal.stage;
-
-    if (deal.renewalForLeaseId) {
-      const prevLease = this.state.leases.find((l) => l.id === deal.renewalForLeaseId);
-      if (prevLease && prevLease.status === 'active') {
-        prevLease.status = 'renewed';
-        prevLease.updatedAt = now;
-        this.pushActivity(
-          'lease',
-          prevLease.id,
-          'status_change',
-          `Lease marked renewed via Deal ${deal.id}.`,
-          userId
-        );
-      }
-    }
-
-    const newLease: Lease = {
+    const lease: Lease = {
       id: createId('l'),
       unitId: deal.unitId,
       tenantId: deal.contactId,
@@ -720,66 +598,188 @@ export class LocalDemoRepository implements CrmRepository {
       deposit: leaseInput.deposit,
       paymentDay: leaseInput.paymentDay,
       status: 'active',
+      renewalOfLeaseId: deal.renewalForLeaseId,
       createdAt: now,
       updatedAt: now,
     };
-    this.state.leases = [newLease, ...this.state.leases];
-
-    const contact = this.state.contacts.find((c) => c.id === deal.contactId);
-    if (contact && !contact.types.includes('tenant')) {
-      contact.types = [...contact.types, 'tenant'];
-      contact.updatedAt = now;
+    this.state.leases = [lease, ...this.state.leases];
+    deal.stage = 'Contract';
+    deal.contractLeaseId = lease.id;
+    deal.contractSignedAt = now;
+    deal.value = leaseInput.monthlyRent;
+    deal.updatedAt = now;
+    if (unit && unit.status !== 'sold') {
+      unit.status = 'reserved';
+      unit.updatedAt = now;
     }
 
-    deal.stage = 'Closed';
-    deal.value = leaseInput.monthlyRent;
-    deal.closedAt = now;
-    deal.updatedAt = now;
+    const contact = this.state.contacts.find((c) => c.id === deal.contactId);
+    // Cancel open reminders on the old lease if this is a renewal
+    if (deal.renewalForLeaseId) {
+      const oldLease = this.state.leases.find((l) => l.id === deal.renewalForLeaseId);
+      if (oldLease) {
+        oldLease.status = 'renewed';
+        oldLease.endedAt = now;
+        oldLease.updatedAt = now;
+      }
+      this.cancelOpenRemindersForLease(deal.renewalForLeaseId, now);
+    }
 
-    unit!.status = 'leased';
-    unit!.updatedAt = now;
+    // Generate Move-in Bundle + Renewal/Upsell reminders automatically
+    const newReminders = computeMissingReminders({
+      leases: this.state.leases,
+      deals: this.state.deals,
+      units: this.state.units,
+      contacts: this.state.contacts,
+      existingReminders: this.state.reminders,
+      defaultAgentId: deal.agentId,
+    });
+    if (newReminders.length > 0) {
+      this.state.reminders = [...newReminders, ...this.state.reminders];
+    }
 
-    // Rule 7: log activities
     this.pushActivity(
       'deal',
       deal.id,
       'status_change',
-      `Stage changed from ${prevStage} to Closed. Lease ${newLease.id} created and unit ${unit!.code} set to leased.`,
+      `Moved from ${prevStage} to Contract with lease ${lease.id} (${formatPHP(lease.monthlyRent)}/mo). Ready for Handover.`,
       userId
     );
-    this.pushActivity(
-      'unit',
-      unit!.id,
-      'status_change',
-      `Unit ${unit!.code} set to leased (Lease ${newLease.id} active until ${newLease.endDate}).`,
-      userId
-    );
-    this.pushActivity(
-      'lease',
-      newLease.id,
-      'status_change',
-      `Lease created from Deal ${deal.id}.`,
-      userId
-    );
-
     this.pushAuditLog({
       userId,
       action: 'stage_change',
       entityType: 'deal',
       entityId: deal.id,
-      entityLabel: `${unit!.code} · ${contact?.name ?? deal.contactId}`,
-      summary: `Closed lease deal from ${prevStage}; created Lease ${newLease.id} and leased ${unit!.code}.`,
-      details: `Rent ${formatPHP(newLease.monthlyRent)}/mo · Term ${newLease.startDate} to ${newLease.endDate}`,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contact?.name ?? deal.contactId}`,
+      summary: `Entered Contract with lease agreement (${formatPHP(lease.monthlyRent)}/mo).`,
+      details: `Move-in bundle reminder queued automatically.`,
     });
-
     this.commit();
-    return clone(newLease);
+    return clone(lease);
+  }
+
+  async enterContractWithSale(
+    dealId: string,
+    saleRecord: SaleRecord,
+    userId: string
+  ): Promise<void> {
+    const deal = this.state.deals.find((d) => d.id === dealId);
+    if (!deal) throw new Error('Deal not found.');
+    const unit = this.state.units.find((u) => u.id === deal.unitId);
+    assertCanEnterContract(deal, this.state.deals, unit);
+    assertValidSaleRecord(saleRecord);
+
+    const now = new Date().toISOString();
+    const prevStage = deal.stage;
+    deal.stage = 'Contract';
+    deal.saleRecord = { ...saleRecord, referenceNo: saleRecord.referenceNo.trim() };
+    deal.contractSignedAt = now;
+    deal.value = saleRecord.salePrice;
+    deal.updatedAt = now;
+    if (unit && unit.status !== 'sold') {
+      unit.status = 'reserved';
+      unit.updatedAt = now;
+    }
+
+    const contact = this.state.contacts.find((c) => c.id === deal.contactId);
+    const newReminders = computeMissingReminders({
+      leases: this.state.leases,
+      deals: this.state.deals,
+      units: this.state.units,
+      contacts: this.state.contacts,
+      existingReminders: this.state.reminders,
+      defaultAgentId: deal.agentId,
+    });
+    if (newReminders.length > 0) {
+      this.state.reminders = [...newReminders, ...this.state.reminders];
+    }
+
+    this.pushActivity(
+      'deal',
+      deal.id,
+      'status_change',
+      `Moved from ${prevStage} to Contract with sale ref ${deal.saleRecord.referenceNo} (${formatPHP(saleRecord.salePrice)}). Ready for Handover.`,
+      userId
+    );
+    this.pushAuditLog({
+      userId,
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contact?.name ?? deal.contactId}`,
+      summary: `Entered Contract with sale record ${deal.saleRecord.referenceNo}.`,
+      details: `${formatPHP(saleRecord.salePrice)} · Move-in bundle reminder queued.`,
+    });
+    this.commit();
+  }
+
+  async completeHandover(
+    dealId: string,
+    handoverDate: string,
+    userId: string
+  ): Promise<void> {
+    const deal = this.state.deals.find((d) => d.id === dealId);
+    if (!deal) throw new Error('Deal not found.');
+    const unit = this.state.units.find((u) => u.id === deal.unitId);
+    assertCanHandover(deal, unit, handoverDate);
+
+    const now = new Date().toISOString();
+    const prevStage = deal.stage;
+    deal.stage = 'Handover';
+    deal.handoverDate = handoverDate;
+    deal.closedAt = now;
+    deal.updatedAt = now;
+
+    if (unit) {
+      unit.status = deal.type === 'lease' ? 'leased' : 'sold';
+      unit.updatedAt = now;
+    }
+
+    // Update linked lease / tenant move-in date
+    const contact = this.state.contacts.find((c) => c.id === deal.contactId);
+    if (contact && deal.type === 'lease') {
+      contact.moveInDate = handoverDate;
+      contact.updatedAt = now;
+    }
+    if (deal.contractLeaseId) {
+      const lease = this.state.leases.find((l) => l.id === deal.contractLeaseId);
+      if (lease) {
+        lease.moveInDate = handoverDate;
+        lease.updatedAt = now;
+      }
+    }
+
+    this.pushActivity(
+      'deal',
+      deal.id,
+      'status_change',
+      `Handover completed (${handoverDate}) from ${prevStage}. Unit ${unit?.code ?? deal.unitId} marked ${unit?.status}.`,
+      userId
+    );
+    if (unit) {
+      this.pushActivity(
+        'unit',
+        unit.id,
+        'status_change',
+        `Unit turned over on ${handoverDate} and marked ${unit.status}.`,
+        userId
+      );
+    }
+    this.pushAuditLog({
+      userId,
+      action: 'stage_change',
+      entityType: 'deal',
+      entityId: deal.id,
+      entityLabel: `${unit?.code ?? deal.unitId} · ${contact?.name ?? deal.contactId}`,
+      summary: `Completed Handover on ${handoverDate}; unit marked ${unit?.status ?? 'updated'}.`,
+    });
+    this.commit();
   }
 
   async deleteDeal(id: string, userId?: string): Promise<void> {
-    const deal = this.state.deals.find((d) => d.id === id);
-    const unit = deal ? this.state.units.find((u) => u.id === deal.unitId) : undefined;
-    if (deal && deal.stage === 'Reserved') {
+    const existing = this.state.deals.find((d) => d.id === id);
+    if (existing && isDealHoldingReservation(existing)) {
+      const unit = this.state.units.find((u) => u.id === existing.unitId);
       if (unit && unit.status === 'reserved') {
         unit.status = 'listed';
         unit.updatedAt = new Date().toISOString();
@@ -791,7 +791,7 @@ export class LocalDemoRepository implements CrmRepository {
       action: 'delete',
       entityType: 'deal',
       entityId: id,
-      entityLabel: unit?.code ? `${unit.code} · ${id}` : id,
+      entityLabel: id,
       summary: `Deleted deal ${id}.`,
     });
     this.commit();
@@ -802,53 +802,45 @@ export class LocalDemoRepository implements CrmRepository {
     assertValidLeaseInput(input);
     const now = new Date().toISOString();
     const unit = this.state.units.find((u) => u.id === input.unitId);
+
     if (input.id) {
       const idx = this.state.leases.findIndex((l) => l.id === input.id);
       if (idx === -1) throw new Error('Lease not found.');
       const prev = this.state.leases[idx];
-      const updated: Lease = { ...prev, ...input, id: input.id, updatedAt: now };
+      const updated: Lease = {
+        ...prev,
+        ...input,
+        id: input.id,
+        endedAt:
+          input.status !== 'active' && prev.status === 'active'
+            ? prev.endedAt ?? now
+            : prev.endedAt,
+        updatedAt: now,
+      };
       this.state.leases[idx] = updated;
-      if (prev.status !== updated.status) {
-        this.pushActivity(
-          'lease',
-          updated.id,
-          'status_change',
-          `Lease status changed from ${prev.status} to ${updated.status}.`,
-          userId
-        );
+      if (updated.status === 'renewed' && prev.status !== 'renewed') {
+        this.cancelOpenRemindersForLease(updated.id, now);
       }
-      if (updated.status === 'active' && unit) {
+      if (unit && updated.status === 'active') {
         unit.status = 'leased';
         unit.updatedAt = now;
-      } else if (prev.status === 'active' && updated.status === 'ended' && unit) {
-        const anotherActiveLease = this.state.leases.find(
-          (l) => l.id !== updated.id && l.unitId === unit.id && l.status === 'active'
+      } else if (unit && prev.status === 'active' && updated.status === 'ended') {
+        const anotherActive = this.state.leases.find(
+          (l) => l.id !== updated.id && l.unitId === updated.unitId && l.status === 'active'
         );
-        if (!anotherActiveLease) {
+        if (!anotherActive) {
           unit.status = 'vacant';
           unit.updatedAt = now;
-          this.pushActivity(
-            'unit',
-            unit.id,
-            'status_change',
-            `Lease ${updated.id} ended. Unit ${unit.code} set to vacant and ready to relist.`,
-            userId
-          );
         }
       }
-      const tenantName =
-        this.state.contacts.find((c) => c.id === updated.tenantId)?.name ?? updated.tenantId;
+      this.pushActivity('lease', updated.id, 'note', `Updated lease for ${unit?.code ?? updated.unitId} (${updated.status}).`, userId);
       this.pushAuditLog({
         userId,
-        action: prev.status !== updated.status ? 'status_change' : 'update',
+        action: 'update',
         entityType: 'lease',
         entityId: updated.id,
-        entityLabel: `${unit?.code ?? updated.unitId} · ${tenantName}`,
-        summary:
-          prev.status !== updated.status
-            ? `Changed lease status from ${prev.status} to ${updated.status}.`
-            : `Updated lease terms for ${unit?.code ?? updated.unitId}.`,
-        details: `${formatPHP(updated.monthlyRent)}/mo · ${updated.startDate} to ${updated.endDate}`,
+        entityLabel: unit?.code ?? updated.id,
+        summary: `Updated lease ${updated.id} (${updated.status}).`,
       });
       this.commit();
       return clone(updated);
@@ -856,41 +848,30 @@ export class LocalDemoRepository implements CrmRepository {
 
     const created: Lease = { ...input, id: createId('l'), createdAt: now, updatedAt: now };
     this.state.leases = [created, ...this.state.leases];
-    if (created.status === 'active' && unit) {
+    if (unit && created.status === 'active') {
       unit.status = 'leased';
       unit.updatedAt = now;
-      this.pushActivity(
-        'unit',
-        unit.id,
-        'status_change',
-        `Unit ${unit.code} set to leased (new Lease ${created.id}).`,
-        userId
-      );
     }
-    this.pushActivity('lease', created.id, 'status_change', `Lease created for ${unit?.code ?? created.unitId}.`, userId);
-    const tenantName =
-      this.state.contacts.find((c) => c.id === created.tenantId)?.name ?? created.tenantId;
+    this.pushActivity('lease', created.id, 'note', `Created lease for ${unit?.code ?? created.unitId}.`, userId);
     this.pushAuditLog({
       userId,
       action: 'create',
       entityType: 'lease',
       entityId: created.id,
-      entityLabel: `${unit?.code ?? created.unitId} · ${tenantName}`,
-      summary: `Created ${created.status} lease for ${unit?.code ?? created.unitId}.`,
-      details: `${formatPHP(created.monthlyRent)}/mo · ${created.startDate} to ${created.endDate}`,
+      entityLabel: unit?.code ?? created.id,
+      summary: `Created lease for ${unit?.code ?? created.unitId} (${formatPHP(created.monthlyRent)}/mo).`,
     });
     this.commit();
     return clone(created);
   }
 
-  // Rule 5: create renewal follow-up without duplicates and only for active leases
   async createRenewalFollowUp(leaseId: string, agentId: string, userId: string): Promise<Deal> {
     const lease = this.state.leases.find((l) => l.id === leaseId);
     if (!lease) throw new Error('Lease not found.');
     assertCanCreateRenewal(lease, this.state.deals);
-
     const unit = this.state.units.find((u) => u.id === lease.unitId);
     const now = new Date().toISOString();
+
     const renewalDeal: Deal = {
       id: createId('d'),
       contactId: lease.tenantId,
@@ -899,205 +880,141 @@ export class LocalDemoRepository implements CrmRepository {
       type: 'lease',
       stage: 'Inquiry',
       value: lease.monthlyRent,
+      commissionAmount: lease.monthlyRent,
       source: 'Lease Renewal',
       nextFollowUp: addDaysISO(2),
       renewalForLeaseId: lease.id,
       createdAt: now,
       updatedAt: now,
     };
-
     this.state.deals = [renewalDeal, ...this.state.deals];
-    this.pushActivity(
-      'lease',
-      lease.id,
-      'status_change',
-      `Created renewal follow-up deal (${renewalDeal.id}) for ${unit?.code ?? lease.unitId}.`,
-      userId
-    );
-    this.pushActivity(
-      'deal',
-      renewalDeal.id,
-      'status_change',
-      `Renewal follow-up created in Inquiry from expiring lease ${lease.id}.`,
-      userId
-    );
-    if (unit) {
-      this.pushActivity(
-        'unit',
-        unit.id,
-        'note',
-        `Renewal follow-up deal opened for expiring lease ${lease.id}.`,
-        userId
-      );
-    }
-
-    const tenantName =
-      this.state.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
+    this.pushActivity('lease', lease.id, 'status_change', `Renewal follow-up deal (${renewalDeal.id}) created.`, userId);
     this.pushAuditLog({
       userId,
       action: 'renewal_created',
       entityType: 'lease',
       entityId: lease.id,
-      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
-      summary: `Created renewal follow-up deal (${renewalDeal.id}) for ${unit?.code ?? lease.unitId}.`,
-      details: `Follow-up scheduled for ${renewalDeal.nextFollowUp} · ${formatPHP(renewalDeal.value)}/mo`,
+      entityLabel: unit?.code ?? lease.id,
+      summary: `Created renewal follow-up deal for ${unit?.code ?? lease.unitId}.`,
     });
-
     this.commit();
     return clone(renewalDeal);
   }
 
-  // Rule 6: end active lease without renewal -> unit becomes vacant and can be relisted
   async endLeaseWithoutRenewal(leaseId: string, relist: boolean, userId: string): Promise<void> {
     const lease = this.state.leases.find((l) => l.id === leaseId);
     if (!lease) throw new Error('Lease not found.');
     assertLeaseIsActive(lease);
-
     const unit = this.state.units.find((u) => u.id === lease.unitId);
     const now = new Date().toISOString();
-
     lease.status = 'ended';
+    lease.endedAt = now;
+    lease.moveOutDate = addDaysISO(0);
     lease.updatedAt = now;
-
     if (unit) {
       unit.status = relist ? 'listed' : 'vacant';
       unit.updatedAt = now;
-      this.pushActivity(
-        'unit',
-        unit.id,
-        'status_change',
-        relist
-          ? `Lease ${lease.id} ended without renewal. Unit ${unit.code} vacated and relisted.`
-          : `Lease ${lease.id} ended without renewal. Unit ${unit.code} set to vacant and ready to relist.`,
-        userId
-      );
     }
-
+    this.cancelOpenRemindersForLease(lease.id, now);
     this.pushActivity(
       'lease',
       lease.id,
       'status_change',
-      relist
-        ? `Lease ended without renewal; unit relisted.`
-        : `Lease ended without renewal; unit marked vacant.`,
+      `Lease ended without renewal. Unit set to ${unit?.status ?? (relist ? 'listed' : 'vacant')}.`,
       userId
     );
-    const tenantName =
-      this.state.contacts.find((c) => c.id === lease.tenantId)?.name ?? lease.tenantId;
     this.pushAuditLog({
       userId,
       action: 'lease_ended',
       entityType: 'lease',
       entityId: lease.id,
-      entityLabel: `${unit?.code ?? lease.unitId} · ${tenantName}`,
-      summary: relist
-        ? `Ended lease without renewal and relisted ${unit?.code ?? lease.unitId}.`
-        : `Ended lease without renewal and marked ${unit?.code ?? lease.unitId} vacant.`,
+      entityLabel: unit?.code ?? lease.id,
+      summary: `Ended lease for ${unit?.code ?? lease.unitId}; unit set to ${relist ? 'listed' : 'vacant'}.`,
     });
-
     this.commit();
   }
 
   async deleteLease(id: string, userId?: string): Promise<void> {
-    const lease = this.state.leases.find((l) => l.id === id);
-    const unit = lease ? this.state.units.find((u) => u.id === lease.unitId) : undefined;
     this.state.leases = this.state.leases.filter((l) => l.id !== id);
     this.pushAuditLog({
       userId,
       action: 'delete',
       entityType: 'lease',
       entityId: id,
-      entityLabel: unit?.code ?? id,
+      entityLabel: id,
       summary: `Deleted lease ${id}.`,
     });
     this.commit();
   }
 
-  // Job Orders
+  // Job Orders (Service & Move-In)
   async saveJobOrder(input: Omit<JobOrder, 'id'> & { id?: string }, userId: string): Promise<JobOrder> {
     const now = new Date().toISOString();
     if (input.id) {
       const idx = this.state.jobOrders.findIndex((j) => j.id === input.id);
       if (idx === -1) throw new Error('Job order not found.');
       const prev = this.state.jobOrders[idx];
-      if (prev.stage !== input.stage) {
-        assertJobOrderTransition(prev, input.stage);
+      const next: JobOrder = { ...prev, ...input, id: input.id, updatedAt: now };
+      if (prev.stage !== next.stage) {
+        assertJobOrderTransition(prev, next.stage);
+        // Re-check with updated fields
+        if (next.stage !== 'Cancelled') {
+          assertJobOrderTransition({ ...next, stage: prev.stage }, next.stage);
+        }
+        if (next.stage === 'Invoice/Upsell' && !next.invoicedAt) {
+          next.invoicedAt = now;
+        }
       }
-      const updated: JobOrder = { ...prev, ...input, id: input.id, updatedAt: now };
-      this.state.jobOrders[idx] = updated;
-      const unit = this.state.units.find((u) => u.id === updated.unitId);
-      if (prev.stage !== updated.stage) {
-        this.pushActivity(
-          'jobOrder',
-          updated.id,
-          'status_change',
-          `Stage changed from ${prev.stage} to ${updated.stage}.`,
-          userId
-        );
-        this.pushActivity(
-          'unit',
-          updated.unitId,
-          'status_change',
-          `Job order "${updated.title}" moved from ${prev.stage} to ${updated.stage}.`,
-          userId
-        );
-        this.pushAuditLog({
-          userId,
-          action: 'stage_change',
-          entityType: 'jobOrder',
-          entityId: updated.id,
-          entityLabel: updated.title,
-          summary: `Moved job order stage from ${prev.stage} to ${updated.stage}.`,
-          details: `Unit ${unit?.code ?? updated.unitId} · Assignee: ${updated.assignee}`,
-        });
-      } else {
-        this.pushActivity('jobOrder', updated.id, 'note', `Updated job order "${updated.title}".`, userId);
-        this.pushAuditLog({
-          userId,
-          action: 'update',
-          entityType: 'jobOrder',
-          entityId: updated.id,
-          entityLabel: updated.title,
-          summary: `Updated job order "${updated.title}".`,
-          details: `Unit ${unit?.code ?? updated.unitId} · Stage: ${updated.stage}`,
-        });
-      }
-      this.commit();
-      return clone(updated);
-    }
-
-    if (input.stage === 'In Progress' || input.stage === 'Completed' || input.stage === 'Billed') {
-      throw new BusinessRuleError(
-        'JOB_APPROVAL_REQUIRED',
-        'A new job order cannot start past Approved. Create it in Requested, Assessment, Quoted, or Approved.'
+      this.state.jobOrders[idx] = next;
+      this.pushActivity(
+        'jobOrder',
+        next.id,
+        prev.stage !== next.stage ? 'status_change' : 'note',
+        prev.stage !== next.stage
+          ? `Stage changed from ${prev.stage} to ${next.stage}.`
+          : `Updated job order "${next.title}".`,
+        userId
       );
+      this.pushAuditLog({
+        userId,
+        action: prev.stage !== next.stage ? 'stage_change' : 'update',
+        entityType: 'jobOrder',
+        entityId: next.id,
+        entityLabel: next.title,
+        summary:
+          prev.stage !== next.stage
+            ? `Moved job order from ${prev.stage} to ${next.stage}.`
+            : `Updated job order "${next.title}".`,
+      });
+      this.commit();
+      return clone(next);
     }
 
-    const created: JobOrder = { ...input, id: createId('j'), createdAt: now, updatedAt: now };
+    const created: JobOrder = {
+      ...input,
+      id: createId('j'),
+      createdAt: input.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (
+      created.stage === 'Scheduled Crew' ||
+      created.stage === 'QC Photo Sign-off' ||
+      created.stage === 'Invoice/Upsell'
+    ) {
+      assertJobOrderTransition({ ...created, stage: 'DM/Quote Request' }, created.stage);
+    }
+    if (created.stage === 'Invoice/Upsell' && !created.invoicedAt) {
+      created.invoicedAt = now;
+    }
     this.state.jobOrders = [created, ...this.state.jobOrders];
-    const unit = this.state.units.find((u) => u.id === created.unitId);
-    this.pushActivity(
-      'jobOrder',
-      created.id,
-      'status_change',
-      `Created job order "${created.title}" in ${created.stage}.`,
-      userId
-    );
-    this.pushActivity(
-      'unit',
-      created.unitId,
-      'note',
-      `New ${created.category} job order opened: "${created.title}".`,
-      userId
-    );
+    this.pushActivity('jobOrder', created.id, 'note', `Created job order "${created.title}".`, userId);
     this.pushAuditLog({
       userId,
       action: 'create',
       entityType: 'jobOrder',
       entityId: created.id,
       entityLabel: created.title,
-      summary: `Created ${created.category} job order "${created.title}" in ${created.stage}.`,
-      details: `Unit ${unit?.code ?? created.unitId} · Estimate ${formatPHP(created.estimate)}`,
+      summary: `Created job order "${created.title}" in ${created.stage}.`,
     });
     this.commit();
     return clone(created);
@@ -1107,29 +1024,19 @@ export class LocalDemoRepository implements CrmRepository {
     const order = this.state.jobOrders.find((j) => j.id === orderId);
     if (!order) throw new Error('Job order not found.');
     if (order.stage === targetStage) return;
-
-    // Rule 4: enforce approval gate (including Cancelled)
     assertJobOrderTransition(order, targetStage);
-
     const prevStage = order.stage;
     const now = new Date().toISOString();
     order.stage = targetStage;
     order.updatedAt = now;
-    const unit = this.state.units.find((u) => u.id === order.unitId);
-
-    // Rule 7: log stage change
+    if (targetStage === 'Invoice/Upsell' && !order.invoicedAt) {
+      order.invoicedAt = now;
+    }
     this.pushActivity(
       'jobOrder',
       order.id,
       'status_change',
       `Stage changed from ${prevStage} to ${targetStage}.`,
-      userId
-    );
-    this.pushActivity(
-      'unit',
-      order.unitId,
-      'status_change',
-      `Job order "${order.title}" moved from ${prevStage} to ${targetStage}.`,
       userId
     );
     this.pushAuditLog({
@@ -1138,25 +1045,77 @@ export class LocalDemoRepository implements CrmRepository {
       entityType: 'jobOrder',
       entityId: order.id,
       entityLabel: order.title,
-      summary: `Moved job order stage from ${prevStage} to ${targetStage}.`,
-      details: `Unit ${unit?.code ?? order.unitId} · Assignee: ${order.assignee}`,
+      summary: `Moved job order from ${prevStage} to ${targetStage}.`,
     });
-
     this.commit();
   }
 
   async deleteJobOrder(id: string, userId?: string): Promise<void> {
-    const existingOrder = this.state.jobOrders.find((j) => j.id === id);
+    const existing = this.state.jobOrders.find((j) => j.id === id);
     this.state.jobOrders = this.state.jobOrders.filter((j) => j.id !== id);
     this.pushAuditLog({
       userId,
       action: 'delete',
       entityType: 'jobOrder',
       entityId: id,
-      entityLabel: existingOrder?.title ?? id,
-      summary: `Deleted job order "${existingOrder?.title ?? id}".`,
+      entityLabel: existing?.title ?? id,
+      summary: `Deleted job order "${existing?.title ?? id}".`,
     });
     this.commit();
+  }
+
+  // Renewal & Upsell Engine
+  async syncReminders(acIntervalMonths = DEFAULT_AC_INTERVAL_MONTHS, userId: string): Promise<number> {
+    const missing = computeMissingReminders({
+      leases: this.state.leases,
+      deals: this.state.deals,
+      units: this.state.units,
+      contacts: this.state.contacts,
+      existingReminders: this.state.reminders,
+      acIntervalMonths,
+      defaultAgentId: userId,
+    });
+    if (missing.length > 0) {
+      this.state.reminders = [...missing, ...this.state.reminders];
+      this.pushAuditLog({
+        userId,
+        action: 'reminder_action',
+        entityType: 'reminder',
+        entityId: 'engine',
+        entityLabel: 'Renewal & Upsell Engine',
+        summary: `Generated ${missing.length} new reminder${missing.length === 1 ? '' : 's'} (AC interval: ${acIntervalMonths} mos).`,
+      });
+      this.commit();
+    }
+    return missing.length;
+  }
+
+  async updateReminderStatus(
+    reminderId: string,
+    status: ReminderStatus,
+    userId: string,
+    snoozedUntil?: string
+  ): Promise<Reminder> {
+    const idx = this.state.reminders.findIndex((r) => r.id === reminderId);
+    if (idx === -1) throw new Error('Reminder not found.');
+    const now = new Date().toISOString();
+    const updated: Reminder = {
+      ...this.state.reminders[idx],
+      status,
+      snoozedUntil: status === 'snoozed' ? snoozedUntil ?? addDaysISO(7) : undefined,
+      updatedAt: now,
+    };
+    this.state.reminders[idx] = updated;
+    this.pushAuditLog({
+      userId,
+      action: 'reminder_action',
+      entityType: 'reminder',
+      entityId: updated.id,
+      entityLabel: updated.title,
+      summary: `Marked reminder "${updated.title}" as ${status}${updated.snoozedUntil ? ` until ${updated.snoozedUntil}` : ''}.`,
+    });
+    this.commit();
+    return clone(updated);
   }
 
   async addActivity(
@@ -1168,23 +1127,21 @@ export class LocalDemoRepository implements CrmRepository {
     },
     userId: string
   ): Promise<Activity> {
-    const created = this.pushActivity(entry.relatedType, entry.relatedId, entry.kind, entry.text.trim(), userId);
-    const label =
-      entry.relatedType === 'unit'
-        ? this.state.units.find((u) => u.id === entry.relatedId)?.code ?? entry.relatedId
-        : entry.relatedType === 'contact'
-        ? this.state.contacts.find((c) => c.id === entry.relatedId)?.name ?? entry.relatedId
-        : entry.relatedType === 'jobOrder'
-        ? this.state.jobOrders.find((j) => j.id === entry.relatedId)?.title ?? entry.relatedId
-        : `${entry.relatedType} ${entry.relatedId}`;
+    const created = this.pushActivity(
+      entry.relatedType,
+      entry.relatedId,
+      entry.kind,
+      entry.text,
+      userId
+    );
     this.pushAuditLog({
       userId,
       action: 'note_logged',
       entityType: entry.relatedType,
       entityId: entry.relatedId,
-      entityLabel: label,
-      summary: `Logged ${entry.kind.replace('_', ' ')} on ${entry.relatedType} (${label}).`,
-      details: entry.text.trim(),
+      entityLabel: entry.relatedId,
+      summary: `Logged ${entry.kind} on ${entry.relatedType} ${entry.relatedId}.`,
+      details: entry.text,
     });
     this.commit();
     return clone(created);
